@@ -1132,6 +1132,29 @@ async function startServer(): Promise<void> {
       },
       appType: 'spa',
     });
+
+    // Vite 8 still injects /@vite/client which attempts an HMR WebSocket connection
+    // even when hmr and ws are set to false. Preserve all exports (updateStyle, etc.)
+    // while removing the unconditional WebSocket connect call.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR WebSocket disabled */'
+        );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else if (fs.existsSync(distPath)) {
     app.use(express.static(distPath));
