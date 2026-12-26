@@ -1,7 +1,10 @@
 import type {
   FilterMode,
   InterestSignals,
+  LikedVideoSummary,
+  SyncedInterests,
   WatchHistoryEntry,
+  YouTubeChannel,
   YouTubeVideo,
 } from '../types/youtube.ts';
 
@@ -284,7 +287,7 @@ export function getOrCreateGuestSessionId(): string {
   }
 }
 
-function extractRealKeywords(title: string, tags: string[] = []): string[] {
+export function extractRealKeywords(title: string, tags: string[] = []): string[] {
   const candidates: string[] = [];
 
   for (const tag of tags.slice(0, 8)) {
@@ -412,13 +415,25 @@ export function recordVideoInterest(profileId: string, video: YouTubeVideo): voi
 export function buildInterestSignals(
   profileId: string,
   history: WatchHistoryEntry[],
-  excludeIds: string[] = []
+  excludeIds: string[] = [],
+  syncedOverrides?: {
+    interests?: SyncedInterests | null;
+    liked?: LikedVideoSummary[];
+    subscriptions?: YouTubeChannel[];
+  }
 ): InterestSignals {
-  const profile = loadInterestProfile(profileId);
+  const profile = syncedOverrides?.interests ?? loadInterestProfile(profileId);
+  const liked = syncedOverrides?.liked ?? [];
+  const subscriptions = syncedOverrides?.subscriptions ?? [];
 
   const channelScore = new Map<string, number>();
   for (const [id, meta] of Object.entries(profile.channels)) {
     channelScore.set(id, (channelScore.get(id) || 0) + meta.count * 2);
+  }
+  for (const lv of liked.slice(0, 25)) {
+    if (lv.channelId && /^UC[a-zA-Z0-9_-]{20,26}$/.test(lv.channelId)) {
+      channelScore.set(lv.channelId, (channelScore.get(lv.channelId) || 0) + 3);
+    }
   }
   for (const entry of history.slice(0, 25)) {
     const chId = entry.video.channelId;
@@ -432,7 +447,7 @@ export function buildInterestSignals(
     .map(([id]) => id)
     .slice(0, 8);
 
-  const queries = profile.searches
+  const queries = [...profile.searches]
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map((s) => s.term)
     .slice(0, 8);
@@ -440,6 +455,11 @@ export function buildInterestSignals(
   const topicScore = new Map<string, number>();
   for (const [term, meta] of Object.entries(profile.topics)) {
     topicScore.set(term, (topicScore.get(term) || 0) + meta.count);
+  }
+  for (const lv of liked.slice(0, 15)) {
+    for (const kw of extractRealKeywords(lv.title || '', lv.tags || [])) {
+      topicScore.set(kw, (topicScore.get(kw) || 0) + 2);
+    }
   }
   for (const entry of history.slice(0, 15)) {
     for (const kw of extractRealKeywords(entry.video.title || '', entry.video.tags || [])) {
@@ -461,7 +481,23 @@ export function buildInterestSignals(
     new Set(excludeIds.filter((id) => /^[a-zA-Z0-9_-]{11}$/.test(id)))
   ).slice(0, 40);
 
-  return { queries, channelIds, tags, watchedIds, excludeIds: cleanExcludeIds };
+  const likedChannelIds = Array.from(
+    new Set(liked.map((lv) => lv.channelId).filter((id) => /^UC[a-zA-Z0-9_-]{20,26}$/.test(id)))
+  ).slice(0, 12);
+
+  const subscribedChannelIds = Array.from(
+    new Set(subscriptions.map((s) => s.id).filter((id) => /^UC[a-zA-Z0-9_-]{20,26}$/.test(id)))
+  ).slice(0, 16);
+
+  return {
+    queries,
+    channelIds,
+    tags,
+    watchedIds,
+    excludeIds: cleanExcludeIds,
+    likedChannelIds: likedChannelIds.length > 0 ? likedChannelIds : undefined,
+    subscribedChannelIds: subscribedChannelIds.length > 0 ? subscribedChannelIds : undefined,
+  };
 }
 
 export function clearInterestProfile(profileId: string): void {

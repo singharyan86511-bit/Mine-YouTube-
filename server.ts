@@ -782,6 +782,8 @@ interface CleanInterests {
   tags: string[];
   watchedIds: string[];
   excludeIds: string[];
+  subscribedChannelIds: string[];
+  likedChannelIds: string[];
 }
 
 function sanitizeInterests(raw: unknown): CleanInterests {
@@ -816,6 +818,8 @@ function sanitizeInterests(raw: unknown): CleanInterests {
     tags: cleanStrings(obj.tags, 12, 32),
     watchedIds: cleanIds(obj.watchedIds, VIDEO_ID_REGEX, 40),
     excludeIds: cleanIds(obj.excludeIds, VIDEO_ID_REGEX, 40),
+    subscribedChannelIds: cleanIds(obj.subscribedChannelIds, CHANNEL_ID_REGEX, 16),
+    likedChannelIds: cleanIds(obj.likedChannelIds, CHANNEL_ID_REGEX, 12),
   };
 }
 
@@ -1006,6 +1010,33 @@ app.get('/api/youtube/subscriptions/feed', requireAuth, async (req, res) => {
   }
 });
 
+app.get('/api/youtube/liked', requireAuth, async (req, res) => {
+  const accessToken = String(res.locals.accessToken);
+  const filterMode = parseFilterMode(req.query.filterMode);
+  const minDurationSeconds = FILTER_MIN_SECONDS[filterMode];
+  const cacheKey = `${hashToken(accessToken)}:liked:${filterMode}`;
+  const cached = getCache(cacheKey);
+  if (cached) {
+    res.json(cached);
+    return;
+  }
+
+  try {
+    const liked = await fetchLikedVideosSignals(accessToken, filterMode);
+    const payload = {
+      items: liked.items,
+      excludedCount: liked.excludedCount,
+      source: 'liked',
+      filterMode,
+      minDurationSeconds,
+    };
+    setCache(cacheKey, payload, 3 * 60 * 1000);
+    res.json(payload);
+  } catch (err) {
+    handleApiError(err, res);
+  }
+});
+
 app.get('/api/youtube/home', optionalAuth, async (req, res) => {
   const accessToken = (res.locals.accessToken as string | null) || null;
   const tokenKey = accessToken ? hashToken(accessToken) : 'public';
@@ -1143,12 +1174,17 @@ app.post('/api/youtube/home', optionalAuth, async (req, res) => {
   const seed = Number.isFinite(seedRaw) ? Math.max(0, Math.min(99999, Math.floor(seedRaw))) : 0;
   const refresh = body.refresh === true;
   const guestIdRaw = typeof body.guestId === 'string' ? body.guestId.trim() : '';
-  const guestId = /^guest_[a-zA-Z0-9-]{8,64}$/.test(guestIdRaw) ? guestIdRaw : '';
+  const guestId = /^guest_[a-zA-Z0-9_-]{8,64}$/.test(guestIdRaw) ? guestIdRaw : '';
   const interests = sanitizeInterests(body.interests);
+  const interestsHash = hashToken(JSON.stringify(interests));
 
-  const isGuest = !accessToken;
-  const profileKey = accessToken ? `u:${hashToken(accessToken)}` : `g:${guestId || 'anon'}`;
-  const cacheKey = `${profileKey}:rec:${category}:${filterMode}:${seed}:${pageToken || ''}`;
+  const isGuest = !accessToken && Boolean(guestId || (!interests.subscribedChannelIds.length && !interests.likedChannelIds.length));
+  const profileKey = accessToken
+    ? `u:${hashToken(accessToken)}`
+    : guestId
+      ? `g:${guestId}`
+      : `s:${interestsHash}`;
+  const cacheKey = `${profileKey}:rec:${category}:${filterMode}:${seed}:${pageToken || ''}:${interestsHash}`;
 
   if (!refresh && !pageToken) {
     const cached = getCache(cacheKey);
@@ -1218,11 +1254,18 @@ app.post('/api/youtube/home', optionalAuth, async (req, res) => {
     let firstFatalError: unknown = null;
     let succeededAnySource = false;
 
-    const subscribedChannelIds = new Set<string>();
-    const likedChannelIds = new Set<string>();
+    const subscribedChannelIds = new Set<string>(interests.subscribedChannelIds);
+    const likedChannelIds = new Set<string>(interests.likedChannelIds);
     const watchedChannelIds = new Set<string>(interests.channelIds);
     const derivedKeywords = [...interests.tags];
     let nextPageToken: string | undefined;
+
+    if (interests.subscribedChannelIds.length > 0 && !basis.includes('subscriptions')) {
+      basis.push('subscriptions');
+    }
+    if (interests.likedChannelIds.length > 0 && !basis.includes('liked videos')) {
+      basis.push('liked videos');
+    }
 
     // 1. Logged-in real YouTube signals: Subscriptions + Liked Videos
     if (!pageToken && accessToken) {
@@ -1237,7 +1280,7 @@ app.post('/api/youtube/home', optionalAuth, async (req, res) => {
         for (const id of subResult.value.subscribedChannelIds) subscribedChannelIds.add(id);
         if (subResult.value.items.length > 0) {
           candidates.push(...subResult.value.items);
-          basis.push('subscriptions');
+          if (!basis.includes('subscriptions')) basis.push('subscriptions');
         }
       } else {
         firstFatalError = firstFatalError ?? subResult.reason;
@@ -1249,20 +1292,21 @@ app.post('/api/youtube/home', optionalAuth, async (req, res) => {
         for (const id of likedResult.value.channelIds) likedChannelIds.add(id);
         for (const kw of likedResult.value.keywords) derivedKeywords.push(kw);
         if (likedResult.value.items.length > 0 || likedResult.value.channelIds.length > 0) {
-          basis.push('liked videos');
+          if (!basis.includes('liked videos')) basis.push('liked videos');
         }
       } else {
         firstFatalError = firstFatalError ?? likedResult.reason;
       }
     }
 
-    // 2. Watched / visited channel affinity (works for BOTH logged-in users and guests!)
+    // 2. Watched / synced channel affinity (works across devices even before OAuth token refresh!)
     const affinityChannelList = Array.from(
       new Set([
         ...Array.from(likedChannelIds).slice(0, 4),
+        ...Array.from(subscribedChannelIds).slice(0, 5),
         ...interests.channelIds.slice(0, 5),
       ])
-    ).filter((id) => !subscribedChannelIds.has(id));
+    ).filter((id) => !(accessToken && subscribedChannelIds.has(id)));
 
     if (!pageToken && affinityChannelList.length > 0) {
       // Rotate channel subset by seed on refresh so new videos surface
@@ -1278,7 +1322,9 @@ app.post('/api/youtube/home', optionalAuth, async (req, res) => {
         excludedCount += chFeed.excludedCount;
         if (chFeed.items.length > 0) {
           candidates.push(...chFeed.items);
-          if (interests.channelIds.length > 0) basis.push('watch history');
+          if (interests.channelIds.length > 0 && !basis.includes('watch history')) {
+            basis.push('watch history');
+          }
         }
       } catch (err) {
         firstFatalError = firstFatalError ?? err;

@@ -4,9 +4,12 @@ import {
   HOME_CATEGORIES,
   FILTER_MODE_META,
   type FilterMode,
+  type LikedVideoSummary,
   type PersonalizationMeta,
+  type SyncedInterests,
   type VideosResponse,
   type WatchHistoryEntry,
+  type YouTubeChannel,
   type YouTubeVideo,
 } from '../types/youtube.ts';
 import { fetchHomeFeed, fetchPersonalizedHomeFeed } from '../lib/api.ts';
@@ -23,6 +26,10 @@ interface HomeViewProps {
   token: string | null;
   userId: string;
   history: WatchHistoryEntry[];
+  syncedInterests?: SyncedInterests | null;
+  likedVideos?: LikedVideoSummary[];
+  subscriptions?: YouTubeChannel[];
+  syncHydrated?: boolean;
   guestId?: string;
   isGuest?: boolean;
   publicApiEnabled: boolean;
@@ -36,6 +43,10 @@ export function HomeView({
   token,
   userId,
   history,
+  syncedInterests = null,
+  likedVideos = [],
+  subscriptions = [],
+  syncHydrated = false,
   guestId,
   isGuest = false,
   publicApiEnabled,
@@ -59,10 +70,35 @@ export function HomeView({
   const seenVideoIdsRef = useRef<string[]>([]);
   const prevUserIdRef = useRef<string>(userId);
   const historyRef = useRef<WatchHistoryEntry[]>(history);
+  const syncedInterestsRef = useRef<SyncedInterests | null>(syncedInterests);
+  const likedVideosRef = useRef<LikedVideoSummary[]>(likedVideos);
+  const subscriptionsRef = useRef<YouTubeChannel[]>(subscriptions);
   historyRef.current = history;
+  syncedInterestsRef.current = syncedInterests;
+  likedVideosRef.current = likedVideos;
+  subscriptionsRef.current = subscriptions;
 
   const canFetchCategory =
     category === 'subscriptions' ? Boolean(token) : Boolean(token || publicApiEnabled);
+
+  const buildCurrentSignals = (excludeIds: string[]) =>
+    buildInterestSignals(
+      userId,
+      historyRef.current,
+      excludeIds,
+      !isGuest
+        ? {
+            interests: syncedInterestsRef.current,
+            liked: likedVideosRef.current,
+            subscriptions: subscriptionsRef.current,
+          }
+        : undefined
+    );
+
+  // Trigger a fresh fetch once per signed-in session when cloud sync finishes initial hydration
+  const syncedSignalKey = !isGuest && syncHydrated
+    ? `${userId}:${history.length > 0 ? 1 : 0}:${(syncedInterests?.searches.length || 0) > 0 ? 1 : 0}:${likedVideos.length > 0 ? 1 : 0}:${subscriptions.length > 0 ? 1 : 0}`
+    : 'local';
 
   useEffect(() => {
     if (prevUserIdRef.current !== userId) {
@@ -109,11 +145,7 @@ export function HomeView({
               seed,
               refresh: isRefresh,
               guestId,
-              interests: buildInterestSignals(
-                userId,
-                historyRef.current,
-                isRefresh ? seenVideoIdsRef.current : []
-              ),
+              interests: buildCurrentSignals(isRefresh ? seenVideoIdsRef.current : []),
             },
             controller.signal
           )
@@ -146,7 +178,7 @@ export function HomeView({
       });
 
     return () => controller.abort();
-  }, [token, userId, guestId, canFetchCategory, category, filterMode, seed]);
+  }, [token, userId, guestId, isGuest, canFetchCategory, category, filterMode, seed, syncedSignalKey]);
 
   const handleRefresh = () => {
     if (!canFetchCategory) {
@@ -174,11 +206,7 @@ export function HomeView({
               seed,
               refresh: false,
               guestId,
-              interests: buildInterestSignals(
-                userId,
-                historyRef.current,
-                seenVideoIdsRef.current
-              ),
+              interests: buildCurrentSignals(seenVideoIdsRef.current),
             })
           : await fetchHomeFeed(token, {
               category,
@@ -207,10 +235,10 @@ export function HomeView({
       ? personalization.isPersonalized
         ? personalization.isGuest
           ? `Guest feed · based on ${personalization.basis.join(', ')}`
-          : `Personalized from ${personalization.basis.join(', ')}`
+          : `Synced feed · based on ${personalization.basis.join(', ')}`
         : personalization.isGuest || isGuest
           ? 'Guest explore feed'
-          : 'Personalized explore'
+          : 'Synced account explore'
       : null;
 
   return (

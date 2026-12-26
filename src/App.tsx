@@ -14,16 +14,19 @@ import {
 import {
   FILTER_MODE_META,
   type FilterMode,
+  type LikedVideoSummary,
   type NavSection,
+  type SyncedInterests,
   type WatchHistoryEntry,
   type YouTubeChannel,
   type YouTubeVideo,
 } from './types/youtube.ts';
 import { googleSignIn, initAuth, logout } from './lib/auth.ts';
-import { fetchServerCapabilities, fetchSubscriptions } from './lib/api.ts';
+import { fetchLikedVideos, fetchServerCapabilities, fetchSubscriptions } from './lib/api.ts';
 import {
   clearUserSessionCaches,
   clearWatchHistory,
+  extractRealKeywords,
   getOrCreateGuestSessionId,
   loadFilterMode,
   loadSessionCache,
@@ -38,6 +41,22 @@ import {
   saveTheme,
   saveWatchHistoryEntry,
 } from './lib/format.ts';
+import {
+  clearSyncedWatchHistory,
+  ensureUserProfile,
+  removeSyncedWatchHistoryEntry,
+  resetEnsuredProfileCache,
+  subscribeInterests,
+  subscribeLikedVideos,
+  subscribeSubscriptions,
+  subscribeUserProfile,
+  subscribeWatchHistory,
+  syncInterestEntry,
+  syncLikedVideos,
+  syncSubscriptionsList,
+  syncUserFilterMode,
+  syncWatchHistoryEntry,
+} from './lib/firestoreSync.ts';
 import { BrandMark } from './components/BrandMark.tsx';
 import { SignedOutLanding } from './components/SignedOutLanding.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -91,7 +110,16 @@ export default function App() {
 
   // Local Watch History state (scoped strictly per Google UID or unique guest session)
   const [history, setHistory] = useState<WatchHistoryEntry[]>([]);
+  // Cross-device Firestore sync state (strictly for signed-in Google accounts; never used by guests)
+  const [syncedInterests, setSyncedInterests] = useState<SyncedInterests | null>(null);
+  const [likedVideos, setLikedVideos] = useState<LikedVideoSummary[]>([]);
+  const [syncHydrated, setSyncHydrated] = useState(false);
 
+  const hasLiveTokenRef = useRef(false);
+  hasLiveTokenRef.current = Boolean(token);
+  const filterModeRef = useRef<FilterMode>(filterMode);
+  filterModeRef.current = filterMode;
+  const likedSyncTokenRef = useRef<string | null>(null);
   const filterMenuRef = useRef<HTMLDivElement>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
@@ -181,10 +209,118 @@ export default function App() {
       setSubscriptions(cachedSubs && cachedSubs.length > 0 ? cachedSubs : []);
     } else {
       setSubscriptions([]);
+      setSyncedInterests(null);
+      setLikedVideos([]);
+      setSyncHydrated(false);
+      likedSyncTokenRef.current = null;
     }
   }, [effectiveUserId, user?.uid]);
 
-  // Fetch user's YouTube subscriptions once a fresh token is available
+  // Real-time cross-device Firestore sync for signed-in Google accounts ONLY (never guests)
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!uid || !user?.emailVerified) {
+      setSyncedInterests(null);
+      setLikedVideos([]);
+      setSyncHydrated(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSyncHydrated(false);
+    const unsubs: Array<() => void> = [];
+    const hydratedFlags = { history: false, interests: false, liked: false, subs: false };
+    const markHydrated = (key: keyof typeof hydratedFlags) => {
+      hydratedFlags[key] = true;
+      if (!cancelled && hydratedFlags.history && hydratedFlags.interests && hydratedFlags.liked && hydratedFlags.subs) {
+        setSyncHydrated(true);
+      }
+    };
+
+    void ensureUserProfile(uid, filterModeRef.current)
+      .then(() => {
+        if (cancelled) return;
+
+        unsubs.push(
+          subscribeUserProfile(uid, (remoteFilterMode) => {
+            if (!cancelled) {
+              setFilterMode(remoteFilterMode);
+            }
+          })
+        );
+
+        unsubs.push(
+          subscribeWatchHistory(
+            uid,
+            (entries) => {
+              if (cancelled) return;
+              setHistory(entries);
+              saveSessionCache(uid, 'synced_history_count', entries.length);
+              markHydrated('history');
+            },
+            () => markHydrated('history')
+          )
+        );
+
+        unsubs.push(
+          subscribeInterests(
+            uid,
+            (interests) => {
+              if (cancelled) return;
+              setSyncedInterests(interests);
+              markHydrated('interests');
+            },
+            () => markHydrated('interests')
+          )
+        );
+
+        unsubs.push(
+          subscribeLikedVideos(
+            uid,
+            (liked) => {
+              if (cancelled) return;
+              setLikedVideos(liked);
+              markHydrated('liked');
+            },
+            () => markHydrated('liked')
+          )
+        );
+
+        unsubs.push(
+          subscribeSubscriptions(
+            uid,
+            (channels) => {
+              if (cancelled) return;
+              // Hydrate subscriptions from Firestore on another device before live OAuth list arrives
+              if (channels.length > 0 && !hasLiveTokenRef.current) {
+                setSubscriptions(channels);
+                saveSessionCache(uid, 'subscriptions', channels);
+              } else if (channels.length > 0) {
+                setSubscriptions((prev) => (prev.length === 0 ? channels : prev));
+              }
+              markHydrated('subs');
+            },
+            () => markHydrated('subs')
+          )
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setSyncHydrated(true);
+      });
+
+    return () => {
+      cancelled = true;
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {
+          // Ignore teardown error
+        }
+      }
+    };
+  }, [user?.uid, user?.emailVerified]);
+
+  // Fetch user's YouTube subscriptions once a fresh token is available & sync to Firestore
   const loadSubscriptions = useCallback(
     async (accessToken: string, uid?: string, signal?: AbortSignal) => {
       setSubsLoading(true);
@@ -195,6 +331,7 @@ export default function App() {
         setSubsNextPageToken(res.nextPageToken);
         if (uid) {
           saveSessionCache(uid, 'subscriptions', res.items);
+          void syncSubscriptionsList(uid, res.items).catch(() => {});
         }
       } catch (err) {
         if (signal?.aborted) return;
@@ -213,6 +350,23 @@ export default function App() {
     return () => controller.abort();
   }, [token, needsAuth, user?.uid, loadSubscriptions]);
 
+  // Sync user's liked long-form YouTube videos to Firestore once per OAuth token
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!token || !uid || needsAuth || likedSyncTokenRef.current === `${uid}:${token}`) return;
+    likedSyncTokenRef.current = `${uid}:${token}`;
+    const controller = new AbortController();
+    void fetchLikedVideos(token, filterModeRef.current, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted || res.items.length === 0) return;
+        void syncLikedVideos(uid, res.items).catch(() => {});
+      })
+      .catch(() => {
+        // Non-blocking: recommendations still work without liked-video cache
+      });
+    return () => controller.abort();
+  }, [token, user?.uid, needsAuth]);
+
   const handleLoadMoreSubs = async () => {
     if (!token || !subsNextPageToken || loadingMoreSubs) return;
     setLoadingMoreSubs(true);
@@ -223,6 +377,7 @@ export default function App() {
         const merged = [...prev, ...res.items.filter((c) => !seen.has(c.id))];
         if (user?.uid) {
           saveSessionCache(user.uid, 'subscriptions', merged);
+          void syncSubscriptionsList(user.uid, res.items).catch(() => {});
         }
         return merged;
       });
@@ -261,9 +416,15 @@ export default function App() {
     if (user?.uid) {
       clearUserSessionCaches(user.uid);
     }
+    resetEnsuredProfileCache();
+    likedSyncTokenRef.current = null;
     await logout();
     setSubscriptions([]);
     setSubsNextPageToken(undefined);
+    setSyncedInterests(null);
+    setLikedVideos([]);
+    setSyncHydrated(false);
+    setHistory(loadWatchHistory(guestSessionId));
     setActiveVideo(null);
     setActiveChannelId(null);
     setActiveSection('home');
@@ -284,7 +445,11 @@ export default function App() {
   };
 
   const handleOpenChannel = (channelId: string) => {
-    recordChannelInterest(effectiveUserId, channelId);
+    if (user?.uid) {
+      void syncInterestEntry(user.uid, 'channel', channelId, '', 1).catch(() => {});
+    } else {
+      recordChannelInterest(effectiveUserId, channelId);
+    }
     setActiveVideo(null);
     setActiveChannelId(channelId);
     setActiveSection('subscriptions');
@@ -297,21 +462,58 @@ export default function App() {
 
   const handleVideoLoaded = useCallback(
     (verifiedVideo: YouTubeVideo) => {
-      const updated = saveWatchHistoryEntry(effectiveUserId, verifiedVideo);
-      recordVideoInterest(effectiveUserId, verifiedVideo);
-      setHistory(updated);
+      if (user?.uid) {
+        setHistory((prev) => {
+          const rest = prev.filter((e) => e.video.id !== verifiedVideo.id);
+          return [{ video: verifiedVideo, watchedAt: new Date().toISOString() }, ...rest].slice(0, 60);
+        });
+        void syncWatchHistoryEntry(user.uid, verifiedVideo).catch(() => {});
+        if (verifiedVideo.channelId) {
+          void syncInterestEntry(user.uid, 'channel', verifiedVideo.channelId, verifiedVideo.channelTitle, 2).catch(() => {});
+        }
+        for (const kw of extractRealKeywords(verifiedVideo.title || '', verifiedVideo.tags || []).slice(0, 3)) {
+          void syncInterestEntry(user.uid, 'topic', kw, kw, 1).catch(() => {});
+        }
+      } else {
+        const updated = saveWatchHistoryEntry(effectiveUserId, verifiedVideo);
+        recordVideoInterest(effectiveUserId, verifiedVideo);
+        setHistory(updated);
+      }
     },
-    [effectiveUserId]
+    [effectiveUserId, user?.uid]
   );
 
   const handleRemoveHistory = (videoId: string) => {
-    setHistory(removeWatchHistoryEntry(effectiveUserId, videoId));
+    if (user?.uid) {
+      setHistory((prev) => prev.filter((e) => e.video.id !== videoId));
+      void removeSyncedWatchHistoryEntry(user.uid, videoId).catch(() => {});
+    } else {
+      setHistory(removeWatchHistoryEntry(effectiveUserId, videoId));
+    }
   };
 
   const handleClearHistory = () => {
-    clearWatchHistory(effectiveUserId);
-    setHistory([]);
+    if (user?.uid) {
+      setHistory([]);
+      void clearSyncedWatchHistory(user.uid).catch(() => {});
+    } else {
+      clearWatchHistory(effectiveUserId);
+      setHistory([]);
+    }
   };
+
+  const persistSearchInterest = useCallback(
+    (rawQuery: string) => {
+      const trimmed = rawQuery.trim();
+      if (trimmed.length < 2) return;
+      if (user?.uid) {
+        void syncInterestEntry(user.uid, 'search', trimmed, trimmed, 1).catch(() => {});
+      } else {
+        recordSearchInterest(effectiveUserId, trimmed);
+      }
+    },
+    [effectiveUserId, user?.uid]
+  );
 
   const handleHeaderSearchSubmit = (rawQuery: string) => {
     const trimmed = rawQuery.trim();
@@ -319,9 +521,7 @@ export default function App() {
       handleSelectSection('search');
       return;
     }
-    if (trimmed.length >= 2) {
-      recordSearchInterest(effectiveUserId, trimmed);
-    }
+    persistSearchInterest(trimmed);
     setHeaderSearchInput(trimmed);
     setSearchQuery(trimmed);
     setActiveVideo(null);
@@ -454,6 +654,9 @@ export default function App() {
                           onClick={() => {
                             setFilterMode(mode);
                             setFilterMenuOpen(false);
+                            if (user?.uid) {
+                              void syncUserFilterMode(user.uid, mode).catch(() => {});
+                            }
                           }}
                           className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors flex items-start justify-between gap-2 ${
                             selected
@@ -608,6 +811,10 @@ export default function App() {
                 token={token}
                 userId={effectiveUserId}
                 history={history}
+                syncedInterests={user ? syncedInterests : null}
+                likedVideos={user ? likedVideos : []}
+                subscriptions={user ? subscriptions : []}
+                syncHydrated={Boolean(user && syncHydrated)}
                 guestId={!user ? guestSessionId : undefined}
                 isGuest={!user}
                 publicApiEnabled={publicApiEnabled}
@@ -623,10 +830,7 @@ export default function App() {
                 filterMode={filterMode}
                 query={searchQuery}
                 onQueryChange={(q) => {
-                  const trimmed = q.trim();
-                  if (trimmed.length >= 2) {
-                    recordSearchInterest(effectiveUserId, trimmed);
-                  }
+                  persistSearchInterest(q);
                   setSearchQuery(q);
                   setHeaderSearchInput(q);
                 }}

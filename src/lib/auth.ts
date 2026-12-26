@@ -1,6 +1,4 @@
-import { initializeApp } from 'firebase/app';
 import {
-  getAuth,
   signInWithPopup,
   reauthenticateWithPopup,
   GoogleAuthProvider,
@@ -9,10 +7,7 @@ import {
   browserLocalPersistence,
   type User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
-
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
+import { auth } from './firebase.ts';
 
 // Keep the Firebase user session remembered across reloads & PWA reopens
 void setPersistence(auth, browserLocalPersistence).catch(() => {

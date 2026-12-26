@@ -1,0 +1,338 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private account-scoped preferences and sync anchor for a signed-in Google user (contains no email/PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning account."
+        },
+        "filterMode": {
+          "type": "string",
+          "enum": ["strict", "standard", "medium", "long"],
+          "description": "Preferred Shorts exclusion duration threshold."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["ownerId", "filterMode", "createdAt", "updatedAt"]
+    },
+    "WatchHistoryItem": {
+      "title": "Watch History Item",
+      "description": "A verified long-form YouTube video watched by the owning signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 11,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "channelTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "channelAvatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "thumbnail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "durationFormatted": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "viewCount": {
+          "type": "number"
+        },
+        "publishedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "isLive": {
+          "type": "boolean"
+        },
+        "tags": {
+          "type": "array"
+        },
+        "watchedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "watchedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "videoId",
+        "title",
+        "channelId",
+        "channelTitle",
+        "channelAvatar",
+        "thumbnail",
+        "durationSeconds",
+        "durationFormatted",
+        "viewCount",
+        "publishedAt",
+        "isLive",
+        "tags",
+        "watchedAt",
+        "watchedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InterestItem": {
+      "title": "Interest Item",
+      "description": "A synced search query, extracted topic keyword, or visited channel affinity signal.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["search", "topic", "channel"]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "label": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "count": {
+          "type": "number"
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "kind",
+        "value",
+        "label",
+        "count",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LikedVideoItem": {
+      "title": "Liked Video Item",
+      "description": "A long-form YouTube video liked by the signed-in user, synced from YouTube for cross-device recommendations.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 11,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "channelTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "thumbnail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "tags": {
+          "type": "array"
+        },
+        "likedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "videoId",
+        "title",
+        "channelId",
+        "channelTitle",
+        "thumbnail",
+        "durationSeconds",
+        "tags",
+        "likedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SubscriptionItem": {
+      "title": "Subscription Item",
+      "description": "A YouTube channel subscribed by the signed-in user, synced for cross-device display and recommendations.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "thumbnail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "customUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "syncedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "channelId",
+        "title",
+        "description",
+        "thumbnail",
+        "customUrl",
+        "syncedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only private profile preferences anchored to Google account Firebase UID."
+    },
+    "/users/{userId}/history/{videoId}": {
+      "schema": { "$ref": "#/entities/WatchHistoryItem" },
+      "description": "Owner-only watch history entries synced across devices."
+    },
+    "/users/{userId}/interests/{interestId}": {
+      "schema": { "$ref": "#/entities/InterestItem" },
+      "description": "Owner-only searches, topic keywords, and visited channel affinities."
+    },
+    "/users/{userId}/liked/{videoId}": {
+      "schema": { "$ref": "#/entities/LikedVideoItem" },
+      "description": "Owner-only liked long-form videos synced from YouTube."
+    },
+    "/users/{userId}/subscriptions/{channelId}": {
+      "schema": { "$ref": "#/entities/SubscriptionItem" },
+      "description": "Owner-only subscribed YouTube channels synced from YouTube."
+    }
+  }
+}

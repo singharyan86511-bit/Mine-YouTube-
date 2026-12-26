@@ -174,6 +174,19 @@ export function fetchSubscriptionsFeed(
   );
 }
 
+export function fetchLikedVideos(
+  token: string,
+  filterMode: FilterMode,
+  signal?: AbortSignal
+): Promise<VideosResponse> {
+  return apiGet<VideosResponse>(
+    '/api/youtube/liked',
+    token,
+    { filterMode },
+    signal
+  );
+}
+
 export function fetchChannelVideos(
   token: string | null,
   channelId: string,

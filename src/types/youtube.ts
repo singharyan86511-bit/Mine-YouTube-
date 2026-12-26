@@ -42,6 +42,25 @@ export interface InterestSignals {
   tags: string[];
   watchedIds: string[];
   excludeIds: string[];
+  subscribedChannelIds?: string[];
+  likedChannelIds?: string[];
+}
+
+export interface LikedVideoSummary {
+  id: string;
+  title: string;
+  channelId: string;
+  channelTitle: string;
+  thumbnail: string;
+  durationSeconds: number;
+  tags: string[];
+  likedAtMs: number;
+}
+
+export interface SyncedInterests {
+  searches: Array<{ term: string; count: number; updatedAt: number }>;
+  channels: Record<string, { title: string; count: number; updatedAt: number }>;
+  topics: Record<string, { count: number; updatedAt: number }>;
 }
 
 export interface PersonalizationMeta {
