@@ -1,6 +1,7 @@
 import type {
   ChannelVideosResponse,
   FilterMode,
+  InterestSignals,
   SearchDurationParam,
   SearchOrder,
   SubscriptionsResponse,
@@ -93,6 +94,58 @@ export function fetchHomeFeed(
     },
     signal
   );
+}
+
+export async function fetchPersonalizedHomeFeed(
+  token: string | null,
+  options: {
+    category: string;
+    filterMode: FilterMode;
+    pageToken?: string;
+    seed?: number;
+    refresh?: boolean;
+    guestId?: string;
+    interests?: InterestSignals;
+  },
+  signal?: AbortSignal
+): Promise<VideosResponse> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch('/api/youtube/home', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      category: options.category,
+      filterMode: options.filterMode,
+      pageToken: options.pageToken,
+      seed: options.seed ?? 0,
+      refresh: Boolean(options.refresh),
+      guestId: options.guestId,
+      interests: options.interests,
+    }),
+    signal,
+  });
+
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    let reason = 'api_error';
+    try {
+      const data = (await res.json()) as { error?: string; reason?: string };
+      if (data?.error) message = data.error;
+      if (data?.reason) reason = data.reason;
+    } catch {
+      // Ignore parse error
+    }
+    throw new ApiError(message, res.status, reason);
+  }
+
+  return (await res.json()) as VideosResponse;
 }
 
 export function fetchSubscriptions(

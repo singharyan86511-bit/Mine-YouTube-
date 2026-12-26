@@ -36,6 +36,21 @@ export interface YouTubeChannel {
   uploadsPlaylistId?: string;
 }
 
+export interface InterestSignals {
+  queries: string[];
+  channelIds: string[];
+  tags: string[];
+  watchedIds: string[];
+  excludeIds: string[];
+}
+
+export interface PersonalizationMeta {
+  isPersonalized: boolean;
+  isGuest: boolean;
+  basis: string[];
+  seed: number;
+}
+
 export interface VideosResponse {
   items: YouTubeVideo[];
   excludedCount: number;
@@ -43,6 +58,7 @@ export interface VideosResponse {
   source?: string;
   filterMode: FilterMode;
   minDurationSeconds: number;
+  personalization?: PersonalizationMeta;
 }
 
 export interface SubscriptionsResponse {

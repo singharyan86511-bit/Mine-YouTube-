@@ -483,14 +483,28 @@ async function fetchUserSubscriptionsList(
 async function fetchSubscriptionFeed(
   accessToken: string,
   filterMode: FilterMode,
-  channelLimit = 12
-): Promise<{ items: FormattedVideo[]; excludedCount: number; source: string }> {
+  channelLimit = 12,
+  seed = 0
+): Promise<{
+  items: FormattedVideo[];
+  excludedCount: number;
+  source: string;
+  subscribedChannelIds: string[];
+}> {
   const subsResult = await fetchUserSubscriptionsList(accessToken);
-  const channelIds = subsResult.items.slice(0, channelLimit).map((c) => c.id);
+  const allSubs = subsResult.items.map((c) => c.id);
 
-  if (channelIds.length === 0) {
-    return { items: [], excludedCount: 0, source: 'subscriptions' };
+  if (allSubs.length === 0) {
+    return { items: [], excludedCount: 0, source: 'subscriptions', subscribedChannelIds: [] };
   }
+
+  // Rotate subscribed channels by seed so Refresh discovers creators across the user's entire list
+  const offset = seed > 0 && allSubs.length > channelLimit ? (seed * 5) % allSubs.length : 0;
+  const rotated: string[] = [];
+  for (let i = 0; i < Math.min(channelLimit, allSubs.length); i++) {
+    rotated.push(allSubs[(offset + i) % allSubs.length]);
+  }
+  const channelIds = rotated;
 
   const channelsData = await ytFetch<{
     items?: Array<{
@@ -549,7 +563,7 @@ async function fetchSubscriptionFeed(
   }
 
   if (collectedIds.length === 0) {
-    return { items: [], excludedCount: 0, source: 'subscriptions' };
+    return { items: [], excludedCount: 0, source: 'subscriptions', subscribedChannelIds: allSubs };
   }
 
   // Batch up to 50 unique video IDs per videos.list call (max 2 calls)
@@ -589,7 +603,308 @@ async function fetchSubscriptionFeed(
     items: allPassing.slice(0, 48),
     excludedCount: totalExcluded,
     source: 'subscriptions',
+    subscribedChannelIds: allSubs,
   };
+}
+
+const EXPLORE_CATEGORY_IDS = ['28', '27', '24', '20', '10', '1', '25', '17'];
+const SERVER_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'your', 'about', 'what', 'when',
+  'where', 'which', 'how', 'why', 'who', 'will', 'into', 'over', 'after', 'before', 'just',
+  'like', 'more', 'most', 'only', 'very', 'also', 'than', 'then', 'have', 'has', 'had',
+  'are', 'was', 'were', 'been', 'being', 'you', 'our', 'their', 'they', 'them', 'his',
+  'her', 'its', 'but', 'not', 'out', 'all', 'any', 'can', 'new', 'now', 'one', 'two',
+  'video', 'videos', 'official', 'full', 'part', 'episode', 'live', 'stream', 'best', 'top',
+]);
+
+function deterministicScore(input: string): number {
+  const digest = crypto.createHash('sha256').update(input).digest();
+  return digest.readUInt32BE(0) / 0xffffffff;
+}
+
+function extractServerKeywords(title: string, tags: string[] = []): string[] {
+  const out: string[] = [];
+  for (const tag of tags.slice(0, 8)) {
+    const cleaned = tag.replace(/[#]+/g, '').trim().toLowerCase();
+    if (cleaned.length >= 3 && cleaned.length <= 28 && !SERVER_STOP_WORDS.has(cleaned) && !/shorts?/i.test(cleaned)) {
+      out.push(cleaned);
+    }
+  }
+  const words = title
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && w.length <= 22 && !SERVER_STOP_WORDS.has(w) && !/^\d+$/.test(w));
+  for (const w of words.slice(0, 6)) {
+    out.push(w);
+  }
+  return Array.from(new Set(out));
+}
+
+async function fetchUploadsForChannelIds(
+  channelIds: string[],
+  accessToken: string | null,
+  filterMode: FilterMode,
+  allowApiKeyFallback: boolean,
+  perChannelLimit = 5
+): Promise<{ items: FormattedVideo[]; excludedCount: number }> {
+  const validIds = Array.from(new Set(channelIds.filter((id) => CHANNEL_ID_REGEX.test(id)))).slice(0, 10);
+  if (validIds.length === 0) return { items: [], excludedCount: 0 };
+
+  const channelsData = await ytFetch<{
+    items?: Array<{
+      id: string;
+      contentDetails?: { relatedPlaylists?: { uploads?: string } };
+      snippet?: { thumbnails?: RawYouTubeThumbnailSet };
+    }>;
+  }>(
+    'channels',
+    {
+      part: 'contentDetails,snippet',
+      id: validIds.join(','),
+      maxResults: '50',
+    },
+    accessToken,
+    allowApiKeyFallback
+  );
+
+  const playlists: Array<{ channelId: string; playlistId: string }> = [];
+  const avatarMap = new Map<string, string>();
+  for (const ch of channelsData.items || []) {
+    const uploads = ch.contentDetails?.relatedPlaylists?.uploads;
+    if (uploads) playlists.push({ channelId: ch.id, playlistId: uploads });
+    const avatar = pickBestAvatar(ch.snippet?.thumbnails);
+    if (avatar) avatarMap.set(ch.id, avatar);
+  }
+
+  const results = await Promise.allSettled(
+    playlists.map((entry) =>
+      ytFetch<{ items?: Array<{ contentDetails?: { videoId?: string } }> }>(
+        'playlistItems',
+        {
+          part: 'contentDetails',
+          playlistId: entry.playlistId,
+          maxResults: String(perChannelLimit),
+        },
+        accessToken,
+        allowApiKeyFallback
+      )
+    )
+  );
+
+  const videoIds: string[] = [];
+  for (const r of results) {
+    if (r.status === 'fulfilled') {
+      for (const item of r.value.items || []) {
+        const vid = item.contentDetails?.videoId;
+        if (vid && VIDEO_ID_REGEX.test(vid)) videoIds.push(vid);
+      }
+    }
+  }
+
+  if (videoIds.length === 0) return { items: [], excludedCount: 0 };
+  const hydrated = await hydrateAndFilterVideos(
+    videoIds.slice(0, 50),
+    accessToken,
+    filterMode,
+    allowApiKeyFallback
+  );
+
+  return {
+    items: hydrated.items.map((v) => ({
+      ...v,
+      channelAvatar: v.channelAvatar || avatarMap.get(v.channelId),
+    })),
+    excludedCount: hydrated.excludedCount,
+  };
+}
+
+async function fetchLikedVideosSignals(
+  accessToken: string,
+  filterMode: FilterMode
+): Promise<{
+  items: FormattedVideo[];
+  channelIds: string[];
+  keywords: string[];
+  excludedCount: number;
+}> {
+  const minDurationSeconds = FILTER_MIN_SECONDS[filterMode];
+  const liked = await ytFetch<{ items?: RawYouTubeVideoItem[] }>(
+    'videos',
+    {
+      part: 'snippet,contentDetails,statistics',
+      myRating: 'like',
+      maxResults: '25',
+    },
+    accessToken,
+    false
+  );
+
+  const rawItems = liked.items || [];
+  const passing = rawItems.filter((item) => !isShortVideo(item, minDurationSeconds));
+  const excludedCount = rawItems.length - passing.length;
+  const channelCounts = new Map<string, number>();
+  const keywordCounts = new Map<string, number>();
+
+  for (const item of rawItems) {
+    const chId = item.snippet?.channelId || '';
+    if (CHANNEL_ID_REGEX.test(chId)) {
+      channelCounts.set(chId, (channelCounts.get(chId) || 0) + 1);
+    }
+    for (const kw of extractServerKeywords(item.snippet?.title || '', item.snippet?.tags || [])) {
+      keywordCounts.set(kw, (keywordCounts.get(kw) || 0) + 1);
+    }
+  }
+
+  const avatarMap = await fetchChannelAvatars(
+    passing.map((v) => v.snippet?.channelId || ''),
+    accessToken,
+    false
+  );
+
+  return {
+    items: passing.map((item) => formatVideoItem(item, avatarMap)),
+    channelIds: Array.from(channelCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([id]) => id)
+      .slice(0, 8),
+    keywords: Array.from(keywordCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([kw]) => kw)
+      .slice(0, 10),
+    excludedCount,
+  };
+}
+
+interface CleanInterests {
+  queries: string[];
+  channelIds: string[];
+  tags: string[];
+  watchedIds: string[];
+  excludeIds: string[];
+}
+
+function sanitizeInterests(raw: unknown): CleanInterests {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const cleanStrings = (val: unknown, maxItems: number, maxLen: number) =>
+    Array.isArray(val)
+      ? Array.from(
+          new Set(
+            val
+              .filter((x): x is string => typeof x === 'string')
+              .map((s) => s.trim().slice(0, maxLen))
+              .filter((s) => s.length >= 2 && !/shorts?/i.test(s))
+          )
+        ).slice(0, maxItems)
+      : [];
+
+  const cleanIds = (val: unknown, regex: RegExp, maxItems: number) =>
+    Array.isArray(val)
+      ? Array.from(
+          new Set(
+            val
+              .filter((x): x is string => typeof x === 'string')
+              .map((s) => s.trim())
+              .filter((s) => regex.test(s))
+          )
+        ).slice(0, maxItems)
+      : [];
+
+  return {
+    queries: cleanStrings(obj.queries, 8, 80),
+    channelIds: cleanIds(obj.channelIds, CHANNEL_ID_REGEX, 8),
+    tags: cleanStrings(obj.tags, 12, 32),
+    watchedIds: cleanIds(obj.watchedIds, VIDEO_ID_REGEX, 40),
+    excludeIds: cleanIds(obj.excludeIds, VIDEO_ID_REGEX, 40),
+  };
+}
+
+function diversifyAndRankVideos(
+  candidates: FormattedVideo[],
+  options: {
+    profileKey: string;
+    seed: number;
+    subscribedChannelIds: Set<string>;
+    likedChannelIds: Set<string>;
+    watchedChannelIds: Set<string>;
+    interestTerms: string[];
+    watchedIds: Set<string>;
+    excludeIds: Set<string>;
+    preferUnseen: boolean;
+  }
+): FormattedVideo[] {
+  const now = Date.now();
+  const normalizedTerms = options.interestTerms.map((t) => t.toLowerCase());
+
+  // Deduplicate by video ID
+  const byId = new Map<string, FormattedVideo>();
+  for (const v of candidates) {
+    if (!byId.has(v.id)) {
+      byId.set(v.id, v);
+    }
+  }
+
+  let pool = Array.from(byId.values());
+  if (options.preferUnseen && options.excludeIds.size > 0) {
+    const fresh = pool.filter((v) => !options.excludeIds.has(v.id));
+    if (fresh.length >= 10) {
+      pool = fresh;
+    }
+  }
+
+  const scored = pool.map((video) => {
+    let score = 0;
+
+    if (options.likedChannelIds.has(video.channelId)) score += 36;
+    if (options.subscribedChannelIds.has(video.channelId)) score += 32;
+    if (options.watchedChannelIds.has(video.channelId)) score += 26;
+
+    const hay = `${video.title} ${video.channelTitle} ${(video.tags || []).join(' ')}`.toLowerCase();
+    let termHits = 0;
+    for (const term of normalizedTerms) {
+      if (term.length >= 3 && hay.includes(term)) {
+        termHits += 1;
+      }
+    }
+    score += Math.min(termHits, 4) * 9;
+
+    // Gentle recency boost
+    const ageHours = (now - new Date(video.publishedAt || 0).getTime()) / (1000 * 60 * 60);
+    if (Number.isFinite(ageHours) && ageHours >= 0) {
+      if (ageHours < 48) score += 10;
+      else if (ageHours < 168) score += 6;
+      else if (ageHours < 720) score += 3;
+    }
+
+    // Demote already-watched videos so home feels fresh while keeping them eligible as fallback
+    if (options.watchedIds.has(video.id)) score -= 45;
+    if (options.excludeIds.has(video.id)) score -= 28;
+
+    // Seeded personalization jitter ensures every user & refresh gets a unique fresh ordering
+    score += deterministicScore(`${options.profileKey}:${options.seed}:${video.id}`) * 18;
+
+    return { video, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
+  // Soft diversity cap: keep at most 3 videos per channel in the top 28 slots and avoid long streaks
+  const ordered: FormattedVideo[] = [];
+  const deferred: FormattedVideo[] = [];
+  const channelCounts = new Map<string, number>();
+
+  for (const entry of scored) {
+    const ch = entry.video.channelId;
+    const count = channelCounts.get(ch) || 0;
+    if (ordered.length < 28 && count >= 3) {
+      deferred.push(entry.video);
+    } else {
+      ordered.push(entry.video);
+      channelCounts.set(ch, count + 1);
+    }
+  }
+
+  return [...ordered, ...deferred].slice(0, 48);
 }
 
 function handleApiError(err: unknown, res: Response): void {
@@ -811,6 +1126,323 @@ app.get('/api/youtube/home', optionalAuth, async (req, res) => {
       minDurationSeconds,
     };
     setCache(cacheKey, payload);
+    res.json(payload);
+  } catch (err) {
+    handleApiError(err, res);
+  }
+});
+
+app.post('/api/youtube/home', optionalAuth, async (req, res) => {
+  const accessToken = (res.locals.accessToken as string | null) || null;
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const category = typeof body.category === 'string' ? body.category.trim().toLowerCase() : 'all';
+  const filterMode = parseFilterMode(body.filterMode);
+  const minDurationSeconds = FILTER_MIN_SECONDS[filterMode];
+  const pageToken = sanitizePageToken(body.pageToken);
+  const seedRaw = Number(body.seed);
+  const seed = Number.isFinite(seedRaw) ? Math.max(0, Math.min(99999, Math.floor(seedRaw))) : 0;
+  const refresh = body.refresh === true;
+  const guestIdRaw = typeof body.guestId === 'string' ? body.guestId.trim() : '';
+  const guestId = /^guest_[a-zA-Z0-9-]{8,64}$/.test(guestIdRaw) ? guestIdRaw : '';
+  const interests = sanitizeInterests(body.interests);
+
+  const isGuest = !accessToken;
+  const profileKey = accessToken ? `u:${hashToken(accessToken)}` : `g:${guestId || 'anon'}`;
+  const cacheKey = `${profileKey}:rec:${category}:${filterMode}:${seed}:${pageToken || ''}`;
+
+  if (!refresh && !pageToken) {
+    const cached = getCache(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+  }
+
+  try {
+    // Non-"all" tabs keep exact category / subscriptions behavior
+    if (category === 'subscriptions') {
+      if (!accessToken) {
+        res.status(401).json({ error: 'Connect Google to load your subscriptions feed.', reason: 'unauthorized' });
+        return;
+      }
+      const feed = await fetchSubscriptionFeed(accessToken, filterMode, 14, seed);
+      const payload = {
+        items: feed.items,
+        excludedCount: feed.excludedCount,
+        source: feed.source,
+        filterMode,
+        minDurationSeconds,
+      };
+      setCache(cacheKey, payload);
+      res.json(payload);
+      return;
+    }
+
+    if (category !== 'all' && CATEGORY_TO_YOUTUBE_ID[category]) {
+      const popular = await ytFetch<{ items?: RawYouTubeVideoItem[]; nextPageToken?: string }>(
+        'videos',
+        {
+          part: 'snippet,contentDetails,statistics',
+          chart: 'mostPopular',
+          videoCategoryId: CATEGORY_TO_YOUTUBE_ID[category],
+          maxResults: '50',
+          pageToken,
+        },
+        accessToken,
+        true
+      );
+      const rawItems = popular.items || [];
+      const passing = rawItems.filter((item) => !isShortVideo(item, minDurationSeconds));
+      const avatarMap = await fetchChannelAvatars(
+        passing.map((v) => v.snippet?.channelId || ''),
+        accessToken,
+        true
+      );
+      const payload = {
+        items: passing.map((item) => formatVideoItem(item, avatarMap)),
+        excludedCount: rawItems.length - passing.length,
+        nextPageToken: popular.nextPageToken,
+        source: category,
+        filterMode,
+        minDurationSeconds,
+      };
+      setCache(cacheKey, payload, 3 * 60 * 1000);
+      res.json(payload);
+      return;
+    }
+
+    // Personalized "For You" Recommendation Engine
+    const candidates: FormattedVideo[] = [];
+    const basis: string[] = [];
+    let excludedCount = 0;
+    let firstFatalError: unknown = null;
+    let succeededAnySource = false;
+
+    const subscribedChannelIds = new Set<string>();
+    const likedChannelIds = new Set<string>();
+    const watchedChannelIds = new Set<string>(interests.channelIds);
+    const derivedKeywords = [...interests.tags];
+    let nextPageToken: string | undefined;
+
+    // 1. Logged-in real YouTube signals: Subscriptions + Liked Videos
+    if (!pageToken && accessToken) {
+      const [subResult, likedResult] = await Promise.allSettled([
+        fetchSubscriptionFeed(accessToken, filterMode, 10, seed),
+        fetchLikedVideosSignals(accessToken, filterMode),
+      ]);
+
+      if (subResult.status === 'fulfilled') {
+        succeededAnySource = true;
+        excludedCount += subResult.value.excludedCount;
+        for (const id of subResult.value.subscribedChannelIds) subscribedChannelIds.add(id);
+        if (subResult.value.items.length > 0) {
+          candidates.push(...subResult.value.items);
+          basis.push('subscriptions');
+        }
+      } else {
+        firstFatalError = firstFatalError ?? subResult.reason;
+      }
+
+      if (likedResult.status === 'fulfilled') {
+        succeededAnySource = true;
+        excludedCount += likedResult.value.excludedCount;
+        for (const id of likedResult.value.channelIds) likedChannelIds.add(id);
+        for (const kw of likedResult.value.keywords) derivedKeywords.push(kw);
+        if (likedResult.value.items.length > 0 || likedResult.value.channelIds.length > 0) {
+          basis.push('liked videos');
+        }
+      } else {
+        firstFatalError = firstFatalError ?? likedResult.reason;
+      }
+    }
+
+    // 2. Watched / visited channel affinity (works for BOTH logged-in users and guests!)
+    const affinityChannelList = Array.from(
+      new Set([
+        ...Array.from(likedChannelIds).slice(0, 4),
+        ...interests.channelIds.slice(0, 5),
+      ])
+    ).filter((id) => !subscribedChannelIds.has(id));
+
+    if (!pageToken && affinityChannelList.length > 0) {
+      // Rotate channel subset by seed on refresh so new videos surface
+      const rot = seed % affinityChannelList.length;
+      const rotated = [
+        ...affinityChannelList.slice(rot),
+        ...affinityChannelList.slice(0, rot),
+      ].slice(0, 5);
+
+      try {
+        const chFeed = await fetchUploadsForChannelIds(rotated, accessToken, filterMode, true, 5);
+        succeededAnySource = true;
+        excludedCount += chFeed.excludedCount;
+        if (chFeed.items.length > 0) {
+          candidates.push(...chFeed.items);
+          if (interests.channelIds.length > 0) basis.push('watch history');
+        }
+      } catch (err) {
+        firstFatalError = firstFatalError ?? err;
+      }
+    }
+
+    // 3. Topic/search-based real YouTube discovery from user/guest activity
+    const searchCandidates = Array.from(
+      new Set([
+        ...interests.queries,
+        ...derivedKeywords.slice(0, 6),
+      ])
+    ).filter((q) => q.trim().length >= 2);
+
+    if (searchCandidates.length > 0 && !pageToken) {
+      const pickedQueries: string[] = [];
+      const primaryIdx = seed % searchCandidates.length;
+      pickedQueries.push(searchCandidates[primaryIdx]);
+      if (searchCandidates.length > 1) {
+        const secondaryIdx = (seed + 1) % searchCandidates.length;
+        if (secondaryIdx !== primaryIdx) pickedQueries.push(searchCandidates[secondaryIdx]);
+      }
+
+      const orders: Array<'relevance' | 'date' | 'viewCount'> = ['relevance', 'date', 'viewCount'];
+      const chosenOrder = refresh ? orders[seed % orders.length] : 'relevance';
+      const searchDuration = filterMode === 'long' ? 'long' : 'medium';
+
+      const searchResults = await Promise.allSettled(
+        pickedQueries.map((q) =>
+          ytFetch<{ items?: Array<{ id?: { videoId?: string } }> }>(
+            'search',
+            {
+              part: 'id',
+              type: 'video',
+              q,
+              order: chosenOrder,
+              videoDuration: searchDuration,
+              maxResults: '20',
+            },
+            accessToken,
+            true
+          )
+        )
+      );
+
+      const discoveredIds: string[] = [];
+      for (const sr of searchResults) {
+        if (sr.status === 'fulfilled') {
+          succeededAnySource = true;
+          for (const item of sr.value.items || []) {
+            const vid = item.id?.videoId;
+            if (vid && VIDEO_ID_REGEX.test(vid)) discoveredIds.push(vid);
+          }
+        } else {
+          firstFatalError = firstFatalError ?? sr.reason;
+        }
+      }
+
+      if (discoveredIds.length > 0) {
+        try {
+          const hydrated = await hydrateAndFilterVideos(discoveredIds, accessToken, filterMode, true);
+          excludedCount += hydrated.excludedCount;
+          candidates.push(...hydrated.items);
+          if (interests.queries.length > 0 && !basis.includes('interests')) {
+            basis.push('interests');
+          } else if (!basis.includes('watch history')) {
+            basis.push('interests');
+          }
+        } catch (err) {
+          firstFatalError = firstFatalError ?? err;
+        }
+      }
+    }
+
+    // 4. Per-user seeded real YouTube exploration fallback (so every brand-new user/guest STILL gets a unique feed)
+    const exploreIndex =
+      Math.floor(deterministicScore(`${profileKey}:cat`) * EXPLORE_CATEGORY_IDS.length + seed) %
+      EXPLORE_CATEGORY_IDS.length;
+    const secondaryExploreIndex = (exploreIndex + 3) % EXPLORE_CATEGORY_IDS.length;
+    const categoriesToFetch = pageToken
+      ? [EXPLORE_CATEGORY_IDS[exploreIndex]]
+      : candidates.length < 18
+        ? [EXPLORE_CATEGORY_IDS[exploreIndex], EXPLORE_CATEGORY_IDS[secondaryExploreIndex]]
+        : [EXPLORE_CATEGORY_IDS[exploreIndex]];
+
+    const exploreResults = await Promise.allSettled(
+      categoriesToFetch.map((videoCategoryId) =>
+        ytFetch<{ items?: RawYouTubeVideoItem[]; nextPageToken?: string }>(
+          'videos',
+          {
+            part: 'snippet,contentDetails,statistics',
+            chart: 'mostPopular',
+            videoCategoryId,
+            maxResults: '40',
+            pageToken,
+          },
+          accessToken,
+          true
+        )
+      )
+    );
+
+    const rawExplorePassing: RawYouTubeVideoItem[] = [];
+    for (const er of exploreResults) {
+      if (er.status === 'fulfilled') {
+        succeededAnySource = true;
+        if (!nextPageToken && er.value.nextPageToken) {
+          nextPageToken = er.value.nextPageToken;
+        }
+        for (const raw of er.value.items || []) {
+          if (isShortVideo(raw, minDurationSeconds)) {
+            excludedCount += 1;
+          } else {
+            rawExplorePassing.push(raw);
+          }
+        }
+      } else {
+        firstFatalError = firstFatalError ?? er.reason;
+      }
+    }
+
+    if (rawExplorePassing.length > 0) {
+      const avatarMap = await fetchChannelAvatars(
+        rawExplorePassing.map((v) => v.snippet?.channelId || ''),
+        accessToken,
+        true
+      );
+      candidates.push(...rawExplorePassing.map((raw) => formatVideoItem(raw, avatarMap)));
+    }
+
+    if (!succeededAnySource && firstFatalError) {
+      throw firstFatalError;
+    }
+
+    const ranked = diversifyAndRankVideos(candidates, {
+      profileKey,
+      seed,
+      subscribedChannelIds,
+      likedChannelIds,
+      watchedChannelIds,
+      interestTerms: Array.from(new Set([...interests.queries, ...derivedKeywords])).slice(0, 16),
+      watchedIds: new Set(interests.watchedIds),
+      excludeIds: new Set(interests.excludeIds),
+      preferUnseen: refresh || seed > 0,
+    });
+
+    const uniqueBasis = Array.from(new Set(basis));
+    const isPersonalized = uniqueBasis.length > 0;
+
+    const payload = {
+      items: ranked,
+      excludedCount,
+      nextPageToken,
+      source: isPersonalized ? 'personalized' : isGuest ? 'guest_explore' : 'personalized_explore',
+      filterMode,
+      minDurationSeconds,
+      personalization: {
+        isPersonalized,
+        isGuest,
+        basis: uniqueBasis,
+        seed,
+      },
+    };
+    setCache(cacheKey, payload, 2 * 60 * 1000);
     res.json(payload);
   } catch (err) {
     handleApiError(err, res);

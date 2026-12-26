@@ -24,10 +24,14 @@ import { fetchServerCapabilities, fetchSubscriptions } from './lib/api.ts';
 import {
   clearUserSessionCaches,
   clearWatchHistory,
+  getOrCreateGuestSessionId,
   loadFilterMode,
   loadSessionCache,
   loadTheme,
   loadWatchHistory,
+  recordChannelInterest,
+  recordSearchInterest,
+  recordVideoInterest,
   removeWatchHistoryEntry,
   saveFilterMode,
   saveSessionCache,
@@ -81,7 +85,11 @@ export default function App() {
   const [subsNextPageToken, setSubsNextPageToken] = useState<string | undefined>(undefined);
   const [loadingMoreSubs, setLoadingMoreSubs] = useState(false);
 
-  // Local Watch History state (scoped per Google UID)
+  // Unique isolated session ID for guest browsing personalization & history
+  const [guestSessionId] = useState<string>(() => getOrCreateGuestSessionId());
+  const effectiveUserId = user?.uid || guestSessionId;
+
+  // Local Watch History state (scoped strictly per Google UID or unique guest session)
   const [history, setHistory] = useState<WatchHistoryEntry[]>([]);
 
   const filterMenuRef = useRef<HTMLDivElement>(null);
@@ -165,19 +173,16 @@ export default function App() {
     return () => controller.abort();
   }, []);
 
-  // Load UID-scoped watch history and cached subscriptions
+  // Load isolated watch history (per UID or guest session) and cached subscriptions (UID only)
   useEffect(() => {
+    setHistory(loadWatchHistory(effectiveUserId));
     if (user?.uid) {
-      setHistory(loadWatchHistory(user.uid));
       const cachedSubs = loadSessionCache<YouTubeChannel[]>(user.uid, 'subscriptions');
-      if (cachedSubs && cachedSubs.length > 0) {
-        setSubscriptions(cachedSubs);
-      }
+      setSubscriptions(cachedSubs && cachedSubs.length > 0 ? cachedSubs : []);
     } else {
-      setHistory([]);
       setSubscriptions([]);
     }
-  }, [user?.uid]);
+  }, [effectiveUserId, user?.uid]);
 
   // Fetch user's YouTube subscriptions once a fresh token is available
   const loadSubscriptions = useCallback(
@@ -279,6 +284,7 @@ export default function App() {
   };
 
   const handleOpenChannel = (channelId: string) => {
+    recordChannelInterest(effectiveUserId, channelId);
     setActiveVideo(null);
     setActiveChannelId(channelId);
     setActiveSection('subscriptions');
@@ -291,21 +297,19 @@ export default function App() {
 
   const handleVideoLoaded = useCallback(
     (verifiedVideo: YouTubeVideo) => {
-      if (!user?.uid) return;
-      const updated = saveWatchHistoryEntry(user.uid, verifiedVideo);
+      const updated = saveWatchHistoryEntry(effectiveUserId, verifiedVideo);
+      recordVideoInterest(effectiveUserId, verifiedVideo);
       setHistory(updated);
     },
-    [user?.uid]
+    [effectiveUserId]
   );
 
   const handleRemoveHistory = (videoId: string) => {
-    if (!user?.uid) return;
-    setHistory(removeWatchHistoryEntry(user.uid, videoId));
+    setHistory(removeWatchHistoryEntry(effectiveUserId, videoId));
   };
 
   const handleClearHistory = () => {
-    if (!user?.uid) return;
-    clearWatchHistory(user.uid);
+    clearWatchHistory(effectiveUserId);
     setHistory([]);
   };
 
@@ -314,6 +318,9 @@ export default function App() {
     if (!trimmed) {
       handleSelectSection('search');
       return;
+    }
+    if (trimmed.length >= 2) {
+      recordSearchInterest(effectiveUserId, trimmed);
     }
     setHeaderSearchInput(trimmed);
     setSearchQuery(trimmed);
@@ -344,7 +351,6 @@ export default function App() {
     }
   }
 
-  const effectiveUserId = user?.uid || 'guest';
   const showSyncButton = !token;
 
   return (
@@ -601,6 +607,9 @@ export default function App() {
               <HomeView
                 token={token}
                 userId={effectiveUserId}
+                history={history}
+                guestId={!user ? guestSessionId : undefined}
+                isGuest={!user}
                 publicApiEnabled={publicApiEnabled}
                 filterMode={filterMode}
                 onOpenVideo={handleOpenVideo}
@@ -614,6 +623,10 @@ export default function App() {
                 filterMode={filterMode}
                 query={searchQuery}
                 onQueryChange={(q) => {
+                  const trimmed = q.trim();
+                  if (trimmed.length >= 2) {
+                    recordSearchInterest(effectiveUserId, trimmed);
+                  }
                   setSearchQuery(q);
                   setHeaderSearchInput(q);
                 }}

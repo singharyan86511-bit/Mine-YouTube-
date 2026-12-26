@@ -1,14 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, Film } from 'lucide-react';
 import {
   HOME_CATEGORIES,
   FILTER_MODE_META,
   type FilterMode,
+  type PersonalizationMeta,
   type VideosResponse,
+  type WatchHistoryEntry,
   type YouTubeVideo,
 } from '../types/youtube.ts';
-import { fetchHomeFeed } from '../lib/api.ts';
-import { loadSessionCache, saveSessionCache } from '../lib/format.ts';
+import { fetchHomeFeed, fetchPersonalizedHomeFeed } from '../lib/api.ts';
+import {
+  buildInterestSignals,
+  loadSessionCache,
+  saveSessionCache,
+} from '../lib/format.ts';
 import { VideoCard } from './VideoCard.tsx';
 import { VideoGridSkeleton } from './VideoSkeleton.tsx';
 import { ErrorBanner } from './ErrorBanner.tsx';
@@ -16,6 +22,9 @@ import { ErrorBanner } from './ErrorBanner.tsx';
 interface HomeViewProps {
   token: string | null;
   userId: string;
+  history: WatchHistoryEntry[];
+  guestId?: string;
+  isGuest?: boolean;
   publicApiEnabled: boolean;
   filterMode: FilterMode;
   onOpenVideo: (video: YouTubeVideo) => void;
@@ -26,6 +35,9 @@ interface HomeViewProps {
 export function HomeView({
   token,
   userId,
+  history,
+  guestId,
+  isGuest = false,
   publicApiEnabled,
   filterMode,
   onOpenVideo,
@@ -36,28 +48,44 @@ export function HomeView({
   const [videos, setVideos] = useState<YouTubeVideo[]>([]);
   const [excludedCount, setExcludedCount] = useState(0);
   const [nextPageToken, setNextPageToken] = useState<string | undefined>(undefined);
+  const [personalization, setPersonalization] = useState<PersonalizationMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [seed, setSeed] = useState(0);
   const [showingCached, setShowingCached] = useState(false);
+
+  const isRefreshRef = useRef(false);
+  const seenVideoIdsRef = useRef<string[]>([]);
+  const prevUserIdRef = useRef<string>(userId);
+  const historyRef = useRef<WatchHistoryEntry[]>(history);
+  historyRef.current = history;
 
   const canFetchCategory =
     category === 'subscriptions' ? Boolean(token) : Boolean(token || publicApiEnabled);
 
   useEffect(() => {
+    if (prevUserIdRef.current !== userId) {
+      prevUserIdRef.current = userId;
+      seenVideoIdsRef.current = [];
+    }
     const cacheKey = `home_${category}_${filterMode}`;
-    const cached = loadSessionCache<VideosResponse>(userId, cacheKey);
+    const isRefresh = isRefreshRef.current;
+    isRefreshRef.current = false;
+
+    const cached = isRefresh ? null : loadSessionCache<VideosResponse>(userId, cacheKey);
 
     if (cached && cached.items.length > 0) {
       setVideos(cached.items);
       setExcludedCount(cached.excludedCount);
       setNextPageToken(cached.nextPageToken);
+      setPersonalization(cached.personalization || null);
       setShowingCached(!canFetchCategory);
-    } else {
+    } else if (!isRefresh) {
       setVideos([]);
       setExcludedCount(0);
       setNextPageToken(undefined);
+      setPersonalization(null);
       setShowingCached(false);
     }
 
@@ -69,14 +97,39 @@ export function HomeView({
     }
 
     const controller = new AbortController();
-    setLoading(!(cached && cached.items.length > 0) || refreshKey > 0);
+    setLoading(!(cached && cached.items.length > 0) || isRefresh);
 
-    fetchHomeFeed(token, { category, filterMode }, controller.signal)
+    const requestPromise =
+      category === 'all'
+        ? fetchPersonalizedHomeFeed(
+            token,
+            {
+              category,
+              filterMode,
+              seed,
+              refresh: isRefresh,
+              guestId,
+              interests: buildInterestSignals(
+                userId,
+                historyRef.current,
+                isRefresh ? seenVideoIdsRef.current : []
+              ),
+            },
+            controller.signal
+          )
+        : fetchHomeFeed(token, { category, filterMode }, controller.signal);
+
+    requestPromise
       .then((res) => {
         setVideos(res.items);
         setExcludedCount(res.excludedCount);
         setNextPageToken(res.nextPageToken);
+        setPersonalization(res.personalization || null);
         setShowingCached(false);
+        const mergedSeen = Array.from(
+          new Set([...res.items.map((v) => v.id), ...seenVideoIdsRef.current])
+        ).slice(0, 40);
+        seenVideoIdsRef.current = mergedSeen;
         saveSessionCache(userId, cacheKey, res);
       })
       .catch((err) => {
@@ -93,7 +146,16 @@ export function HomeView({
       });
 
     return () => controller.abort();
-  }, [token, userId, canFetchCategory, category, filterMode, refreshKey]);
+  }, [token, userId, guestId, canFetchCategory, category, filterMode, seed]);
+
+  const handleRefresh = () => {
+    if (!canFetchCategory) {
+      onReauth();
+      return;
+    }
+    isRefreshRef.current = true;
+    setSeed((s) => s + 1);
+  };
 
   const handleLoadMore = async () => {
     if (!nextPageToken || loadingMore) return;
@@ -103,14 +165,33 @@ export function HomeView({
     }
     setLoadingMore(true);
     try {
-      const res = await fetchHomeFeed(token, {
-        category,
-        filterMode,
-        pageToken: nextPageToken,
-      });
+      const res =
+        category === 'all'
+          ? await fetchPersonalizedHomeFeed(token, {
+              category,
+              filterMode,
+              pageToken: nextPageToken,
+              seed,
+              refresh: false,
+              guestId,
+              interests: buildInterestSignals(
+                userId,
+                historyRef.current,
+                seenVideoIdsRef.current
+              ),
+            })
+          : await fetchHomeFeed(token, {
+              category,
+              filterMode,
+              pageToken: nextPageToken,
+            });
       setVideos((prev) => {
         const seen = new Set(prev.map((v) => v.id));
-        return [...prev, ...res.items.filter((v) => !seen.has(v.id))];
+        const added = res.items.filter((v) => !seen.has(v.id));
+        seenVideoIdsRef.current = Array.from(
+          new Set([...seenVideoIdsRef.current, ...added.map((v) => v.id)])
+        ).slice(0, 40);
+        return [...prev, ...added];
       });
       setExcludedCount((prev) => prev + res.excludedCount);
       setNextPageToken(res.nextPageToken);
@@ -120,6 +201,17 @@ export function HomeView({
       setLoadingMore(false);
     }
   };
+
+  const personalizationLabel =
+    category === 'all' && personalization
+      ? personalization.isPersonalized
+        ? personalization.isGuest
+          ? `Guest feed · based on ${personalization.basis.join(', ')}`
+          : `Personalized from ${personalization.basis.join(', ')}`
+        : personalization.isGuest || isGuest
+          ? 'Guest explore feed'
+          : 'Personalized explore'
+      : null;
 
   return (
     <div className="space-y-6">
@@ -147,16 +239,10 @@ export function HomeView({
 
         <button
           type="button"
-          onClick={() => {
-            if (!canFetchCategory) {
-              onReauth();
-              return;
-            }
-            setRefreshKey((k) => k + 1);
-          }}
+          onClick={handleRefresh}
           title={canFetchCategory ? 'Refresh feed' : 'Sync YouTube'}
           aria-label={canFetchCategory ? 'Refresh feed' : 'Sync YouTube'}
-          className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-white/[0.07] hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
+          className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-white/[0.07] hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
         </button>
@@ -168,6 +254,12 @@ export function HomeView({
           <span>{FILTER_MODE_META[filterMode].label}</span>
           <span aria-hidden="true">·</span>
           <span>{videos.length} long-form videos</span>
+          {personalizationLabel && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{personalizationLabel}</span>
+            </>
+          )}
           {excludedCount > 0 && (
             <>
               <span aria-hidden="true">·</span>
@@ -190,7 +282,7 @@ export function HomeView({
       {!loading && error != null && (
         <ErrorBanner
           error={error}
-          onRetry={() => setRefreshKey((k) => k + 1)}
+          onRetry={handleRefresh}
           onReauth={onReauth}
         />
       )}
