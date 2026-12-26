@@ -9,6 +9,7 @@ import {
   LogOut,
   Check,
   Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   FILTER_MODE_META,
@@ -19,14 +20,17 @@ import {
   type YouTubeVideo,
 } from './types/youtube.ts';
 import { googleSignIn, initAuth, logout } from './lib/auth.ts';
-import { fetchSubscriptions } from './lib/api.ts';
+import { fetchServerCapabilities, fetchSubscriptions } from './lib/api.ts';
 import {
+  clearUserSessionCaches,
   clearWatchHistory,
   loadFilterMode,
+  loadSessionCache,
   loadTheme,
   loadWatchHistory,
   removeWatchHistoryEntry,
   saveFilterMode,
+  saveSessionCache,
   saveTheme,
   saveWatchHistoryEntry,
 } from './lib/format.ts';
@@ -53,6 +57,7 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [publicApiEnabled, setPublicApiEnabled] = useState(false);
 
   // UI preferences
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadTheme());
@@ -148,37 +153,59 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Load UID-scoped watch history
+  // Check whether the server has a public YouTube Data API key configured
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchServerCapabilities(controller.signal).then((caps) => {
+      if (!controller.signal.aborted) {
+        setPublicApiEnabled(caps.publicApiEnabled);
+      }
+    });
+    return () => controller.abort();
+  }, []);
+
+  // Load UID-scoped watch history and cached subscriptions
   useEffect(() => {
     if (user?.uid) {
       setHistory(loadWatchHistory(user.uid));
+      const cachedSubs = loadSessionCache<YouTubeChannel[]>(user.uid, 'subscriptions');
+      if (cachedSubs && cachedSubs.length > 0) {
+        setSubscriptions(cachedSubs);
+      }
     } else {
       setHistory([]);
+      setSubscriptions([]);
     }
   }, [user?.uid]);
 
-  // Fetch user's YouTube subscriptions once signed in
-  const loadSubscriptions = useCallback(async (accessToken: string, signal?: AbortSignal) => {
-    setSubsLoading(true);
-    setSubsError(null);
-    try {
-      const res = await fetchSubscriptions(accessToken, undefined, signal);
-      setSubscriptions(res.items);
-      setSubsNextPageToken(res.nextPageToken);
-    } catch (err) {
-      if (signal?.aborted) return;
-      setSubsError(err);
-    } finally {
-      if (!signal?.aborted) setSubsLoading(false);
-    }
-  }, []);
+  // Fetch user's YouTube subscriptions once a fresh token is available
+  const loadSubscriptions = useCallback(
+    async (accessToken: string, uid?: string, signal?: AbortSignal) => {
+      setSubsLoading(true);
+      setSubsError(null);
+      try {
+        const res = await fetchSubscriptions(accessToken, undefined, signal);
+        setSubscriptions(res.items);
+        setSubsNextPageToken(res.nextPageToken);
+        if (uid) {
+          saveSessionCache(uid, 'subscriptions', res.items);
+        }
+      } catch (err) {
+        if (signal?.aborted) return;
+        setSubsError(err);
+      } finally {
+        if (!signal?.aborted) setSubsLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!token || needsAuth) return;
     const controller = new AbortController();
-    void loadSubscriptions(token, controller.signal);
+    void loadSubscriptions(token, user?.uid, controller.signal);
     return () => controller.abort();
-  }, [token, needsAuth, loadSubscriptions]);
+  }, [token, needsAuth, user?.uid, loadSubscriptions]);
 
   const handleLoadMoreSubs = async () => {
     if (!token || !subsNextPageToken || loadingMoreSubs) return;
@@ -187,7 +214,11 @@ export default function App() {
       const res = await fetchSubscriptions(token, subsNextPageToken);
       setSubscriptions((prev) => {
         const seen = new Set(prev.map((c) => c.id));
-        return [...prev, ...res.items.filter((c) => !seen.has(c.id))];
+        const merged = [...prev, ...res.items.filter((c) => !seen.has(c.id))];
+        if (user?.uid) {
+          saveSessionCache(user.uid, 'subscriptions', merged);
+        }
+        return merged;
       });
       setSubsNextPageToken(res.nextPageToken);
     } catch (err) {
@@ -221,6 +252,9 @@ export default function App() {
 
   const handleSignOut = async () => {
     setProfileMenuOpen(false);
+    if (user?.uid) {
+      clearUserSessionCaches(user.uid);
+    }
     await logout();
     setSubscriptions([]);
     setSubsNextPageToken(undefined);
@@ -298,16 +332,19 @@ export default function App() {
   }
 
   if (needsAuth || !user) {
-    return (
-      <SignedOutLanding
-        onSignIn={() => void handleLogin({ forceAccountPicker: true })}
-        isSigningIn={isLoggingIn}
-        notice={authNotice}
-      />
-    );
+    if (!publicApiEnabled) {
+      return (
+        <SignedOutLanding
+          onSignIn={() => void handleLogin({ forceAccountPicker: true })}
+          isSigningIn={isLoggingIn}
+          notice={authNotice}
+        />
+      );
+    }
   }
 
-  const needsReconnect = !token;
+  const effectiveUserId = user?.uid || 'guest';
+  const showSyncButton = !token;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f8f9fa] dark:bg-[#0b0c0e] text-slate-900 dark:text-[#f2f4f7]">
@@ -356,8 +393,20 @@ export default function App() {
             </div>
           </form>
 
-          {/* Zone 3: Install + Filter Selector + Account Menu */}
+          {/* Zone 3: Sync + Install + Filter Selector + Account Menu */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {showSyncButton && (
+              <button
+                type="button"
+                disabled={isLoggingIn}
+                onClick={() => void handleLogin()}
+                title="Refresh live YouTube feed"
+                className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg bg-[#ff2e43] hover:bg-[#e52036] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoggingIn ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{isLoggingIn ? 'Syncing…' : 'Sync'}</span>
+              </button>
+            )}
             <div className="hidden sm:flex">
               <PWAInstallButton variant="header" />
             </div>
@@ -439,8 +488,8 @@ export default function App() {
                 className="rounded-full p-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff2e43] min-h-[40px] min-w-[40px] flex items-center justify-center"
               >
                 <Avatar
-                  src={user.photoURL || undefined}
-                  name={user.displayName || user.email || 'Account'}
+                  src={user?.photoURL || undefined}
+                  name={user?.displayName || user?.email || 'Guest'}
                   size="sm"
                 />
               </button>
@@ -449,15 +498,15 @@ export default function App() {
                 <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-[#16191f] border border-slate-200 dark:border-white/[0.09] shadow-2xl p-2 z-50">
                   <div className="flex items-center gap-3 px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.07] mb-1.5">
                     <Avatar
-                      src={user.photoURL || undefined}
-                      name={user.displayName || user.email || 'Account'}
+                      src={user?.photoURL || undefined}
+                      name={user?.displayName || user?.email || 'Guest'}
                       size="md"
                     />
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                        {user.displayName || 'Google Account'}
+                        {user?.displayName || (user ? 'Google Account' : 'Guest')}
                       </div>
-                      {user.email && (
+                      {user?.email && (
                         <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                           {user.email}
                         </div>
@@ -488,14 +537,28 @@ export default function App() {
                     onAction={() => setProfileMenuOpen(false)}
                   />
 
-                  <button
-                    type="button"
-                    onClick={() => void handleSignOut()}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>Sign out</span>
-                  </button>
+                  {user ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOut()}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>Sign out</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        void handleLogin({ forceAccountPicker: true });
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm text-[#ff2e43] hover:bg-rose-500/10 transition-colors"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Connect YouTube</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -524,68 +587,12 @@ export default function App() {
                 onRemoveEntry={handleRemoveHistory}
                 onClearAll={handleClearHistory}
               />
-            ) : needsReconnect || !token ? (
-              <div className="max-w-lg mx-auto my-12 rounded-2xl bg-white dark:bg-[#14161b] border border-slate-200 dark:border-white/[0.08] p-7 text-center space-y-5">
-                <div className="flex flex-col items-center gap-3">
-                  <Avatar
-                    src={user.photoURL || undefined}
-                    name={user.displayName || user.email || 'Account'}
-                    size="lg"
-                  />
-                  <div className="space-y-1">
-                    <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                      Welcome back{user.displayName ? `, ${user.displayName.split(' ')[0]}` : ''}
-                    </h1>
-                    {user.email && (
-                      <p className="text-xs text-slate-500 dark:text-slate-400">{user.email}</p>
-                    )}
-                  </div>
-                </div>
-
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Your YouTube session paused after reloading or sitting idle. Tap below to
-                  reconnect your live feeds—your Watch History is still right here in the sidebar.
-                </p>
-
-                {authNotice && (
-                  <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
-                    {authNotice}
-                  </p>
-                )}
-
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    disabled={isLoggingIn}
-                    onClick={() => void handleLogin()}
-                    className="w-full sm:w-auto px-5 h-11 rounded-xl bg-[#ff2e43] hover:bg-[#e52036] text-white text-sm font-medium transition-colors disabled:opacity-60 whitespace-nowrap"
-                  >
-                    {isLoggingIn ? 'Reconnecting…' : 'Continue to YouTube'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectSection('history')}
-                    className="w-full sm:w-auto px-4 h-11 rounded-xl bg-slate-100 dark:bg-white/[0.07] hover:bg-slate-200 dark:hover:bg-white/[0.12] text-slate-900 dark:text-white text-sm font-medium transition-colors whitespace-nowrap"
-                  >
-                    Watch History
-                  </button>
-                </div>
-
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleLogin({ forceAccountPicker: true })}
-                    className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white underline underline-offset-4"
-                  >
-                    Use a different Google account
-                  </button>
-                </div>
-              </div>
             ) : activeVideo ? (
               <WatchView
                 videoId={activeVideo.id}
                 initialVideo={activeVideo.initial}
                 token={token}
+                publicApiEnabled={publicApiEnabled}
                 filterMode={filterMode}
                 onBack={() => setActiveVideo(null)}
                 onOpenVideo={handleOpenVideo}
@@ -596,6 +603,8 @@ export default function App() {
             ) : activeSection === 'home' ? (
               <HomeView
                 token={token}
+                userId={effectiveUserId}
+                publicApiEnabled={publicApiEnabled}
                 filterMode={filterMode}
                 onOpenVideo={handleOpenVideo}
                 onOpenChannel={handleOpenChannel}
@@ -604,6 +613,7 @@ export default function App() {
             ) : activeSection === 'search' ? (
               <SearchView
                 token={token}
+                publicApiEnabled={publicApiEnabled}
                 filterMode={filterMode}
                 query={searchQuery}
                 onQueryChange={(q) => {
@@ -617,6 +627,8 @@ export default function App() {
             ) : (
               <SubscriptionsView
                 token={token}
+                userId={effectiveUserId}
+                publicApiEnabled={publicApiEnabled}
                 filterMode={filterMode}
                 subscriptions={subscriptions}
                 subsLoading={subsLoading}
@@ -624,7 +636,13 @@ export default function App() {
                 subsNextPageToken={subsNextPageToken}
                 loadingMoreSubs={loadingMoreSubs}
                 onLoadMoreSubs={() => void handleLoadMoreSubs()}
-                onRetrySubs={() => void loadSubscriptions(token)}
+                onRetrySubs={() => {
+                  if (token) {
+                    void loadSubscriptions(token, user?.uid);
+                  } else {
+                    void handleLogin();
+                  }
+                }}
                 activeChannelId={activeChannelId}
                 onSelectChannel={setActiveChannelId}
                 onOpenVideo={handleOpenVideo}

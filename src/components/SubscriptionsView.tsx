@@ -1,15 +1,23 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Users } from 'lucide-react';
-import type { FilterMode, YouTubeChannel, YouTubeVideo } from '../types/youtube.ts';
+import type {
+  ChannelVideosResponse,
+  FilterMode,
+  VideosResponse,
+  YouTubeChannel,
+  YouTubeVideo,
+} from '../types/youtube.ts';
 import { fetchChannelVideos, fetchSubscriptionsFeed } from '../lib/api.ts';
-import { formatCompactNumber } from '../lib/format.ts';
+import { formatCompactNumber, loadSessionCache, saveSessionCache } from '../lib/format.ts';
 import { Avatar } from './Avatar.tsx';
 import { VideoCard } from './VideoCard.tsx';
 import { ChannelGridSkeleton, VideoGridSkeleton } from './VideoSkeleton.tsx';
 import { ErrorBanner } from './ErrorBanner.tsx';
 
 interface SubscriptionsViewProps {
-  token: string;
+  token: string | null;
+  userId: string;
+  publicApiEnabled: boolean;
   filterMode: FilterMode;
   subscriptions: YouTubeChannel[];
   subsLoading: boolean;
@@ -26,6 +34,8 @@ interface SubscriptionsViewProps {
 
 export function SubscriptionsView({
   token,
+  userId,
+  publicApiEnabled,
   filterMode,
   subscriptions,
   subsLoading,
@@ -40,6 +50,7 @@ export function SubscriptionsView({
   onReauth,
 }: SubscriptionsViewProps) {
   const [subTab, setSubTab] = useState<'feed' | 'channels'>('feed');
+  const canFetchPublicChannel = Boolean(token || publicApiEnabled);
 
   // Latest chronological feed state
   const [feedVideos, setFeedVideos] = useState<YouTubeVideo[]>([]);
@@ -58,25 +69,45 @@ export function SubscriptionsView({
 
   useEffect(() => {
     if (activeChannelId || subTab !== 'feed') return;
-    const controller = new AbortController();
-    setFeedLoading(true);
+    const cacheKey = `subsfeed_${filterMode}`;
+    const cached = loadSessionCache<VideosResponse>(userId, cacheKey);
+
+    if (cached && cached.items.length > 0) {
+      setFeedVideos(cached.items);
+      setFeedExcluded(cached.excludedCount);
+    } else {
+      setFeedVideos([]);
+      setFeedExcluded(0);
+    }
+
     setFeedError(null);
+
+    if (!token) {
+      setFeedLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setFeedLoading(!(cached && cached.items.length > 0));
 
     fetchSubscriptionsFeed(token, filterMode, controller.signal)
       .then((res) => {
         setFeedVideos(res.items);
         setFeedExcluded(res.excludedCount);
+        saveSessionCache(userId, cacheKey, res);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setFeedError(err);
+        if (!(cached && cached.items.length > 0)) {
+          setFeedError(err);
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setFeedLoading(false);
       });
 
     return () => controller.abort();
-  }, [token, filterMode, subTab, activeChannelId]);
+  }, [token, userId, filterMode, subTab, activeChannelId]);
 
   useEffect(() => {
     if (!activeChannelId) {
@@ -87,11 +118,31 @@ export function SubscriptionsView({
       return;
     }
 
-    const controller = new AbortController();
-    setChannelLoading(true);
+    const cacheKey = `channel_${activeChannelId}_${filterMode}`;
+    const cached = loadSessionCache<ChannelVideosResponse>(userId, cacheKey);
+    const knownChannel = subscriptions.find((c) => c.id === activeChannelId) || null;
+
+    if (cached) {
+      setChannelInfo(cached.channel || knownChannel);
+      setChannelVideos(cached.items);
+      setChannelExcluded(cached.excludedCount);
+      setChannelNextPage(cached.nextPageToken);
+    } else {
+      setChannelInfo(knownChannel);
+      setChannelVideos([]);
+      setChannelExcluded(0);
+      setChannelNextPage(undefined);
+    }
+
     setChannelError(null);
-    setChannelVideos([]);
-    setChannelNextPage(undefined);
+
+    if (!canFetchPublicChannel) {
+      setChannelLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setChannelLoading(!cached);
 
     fetchChannelVideos(token, activeChannelId, filterMode, undefined, controller.signal)
       .then((res) => {
@@ -99,20 +150,27 @@ export function SubscriptionsView({
         setChannelVideos(res.items);
         setChannelExcluded(res.excludedCount);
         setChannelNextPage(res.nextPageToken);
+        saveSessionCache(userId, cacheKey, res);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setChannelError(err);
+        if (!cached) {
+          setChannelError(err);
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setChannelLoading(false);
       });
 
     return () => controller.abort();
-  }, [token, activeChannelId, filterMode]);
+  }, [token, userId, canFetchPublicChannel, activeChannelId, filterMode, subscriptions]);
 
   const handleLoadMoreChannelVideos = async () => {
     if (!activeChannelId || !channelNextPage || channelLoadingMore) return;
+    if (!canFetchPublicChannel) {
+      onReauth();
+      return;
+    }
     setChannelLoadingMore(true);
     try {
       const res = await fetchChannelVideos(token, activeChannelId, filterMode, channelNextPage);
@@ -185,7 +243,22 @@ export function SubscriptionsView({
           <ErrorBanner error={channelError} onReauth={onReauth} />
         )}
 
-        {!channelLoading && !channelError && channelVideos.length === 0 && (
+        {!channelLoading && !channelError && channelVideos.length === 0 && !canFetchPublicChannel && (
+          <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/[0.12] p-8 text-center space-y-3 max-w-lg my-6">
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Sync YouTube to load this channel&apos;s videos
+            </h2>
+            <button
+              type="button"
+              onClick={onReauth}
+              className="px-4 py-2 rounded-lg bg-[#ff2e43] hover:bg-[#e52036] text-white text-sm font-medium transition-colors"
+            >
+              Sync YouTube
+            </button>
+          </div>
+        )}
+
+        {!channelLoading && !channelError && channelVideos.length === 0 && canFetchPublicChannel && (
           <p className="text-sm text-slate-500 dark:text-slate-400 py-8">
             No regular long-form uploads matched your current duration filter for this channel.
           </p>
@@ -202,7 +275,7 @@ export function SubscriptionsView({
                 />
               ))}
             </div>
-            {channelNextPage && (
+            {channelNextPage && canFetchPublicChannel && (
               <div className="pt-6 flex justify-center">
                 <button
                   type="button"
@@ -269,7 +342,25 @@ export function SubscriptionsView({
           {!feedLoading && feedError != null && (
             <ErrorBanner error={feedError} onRetry={() => setSubTab('channels')} onReauth={onReauth} />
           )}
-          {!feedLoading && !feedError && feedVideos.length === 0 && (
+          {!feedLoading && !feedError && feedVideos.length === 0 && !token && (
+            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/[0.12] p-10 text-center space-y-3 max-w-xl mx-auto">
+              <Users className="w-8 h-8 text-slate-400 mx-auto" />
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Sync YouTube to refresh subscriptions
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Your saved channels stay accessible. Tap below to fetch the latest uploads.
+              </p>
+              <button
+                type="button"
+                onClick={onReauth}
+                className="px-4 py-2 rounded-lg bg-[#ff2e43] hover:bg-[#e52036] text-white text-sm font-medium transition-colors"
+              >
+                Sync YouTube
+              </button>
+            </div>
+          )}
+          {!feedLoading && !feedError && feedVideos.length === 0 && token && (
             <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/[0.12] p-10 text-center space-y-2 max-w-xl mx-auto">
               <Users className="w-8 h-8 text-slate-400 mx-auto" />
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -300,7 +391,22 @@ export function SubscriptionsView({
           {subsError != null && (
             <ErrorBanner error={subsError} onRetry={onRetrySubs} onReauth={onReauth} />
           )}
-          {!subsLoading && !subsError && subscriptions.length === 0 && (
+          {!subsLoading && !subsError && subscriptions.length === 0 && !token && (
+            <div className="py-12 text-center space-y-3">
+              <Users className="w-8 h-8 text-slate-400 mx-auto" />
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Sync YouTube to load your channels
+              </h2>
+              <button
+                type="button"
+                onClick={onReauth}
+                className="px-4 py-2 rounded-lg bg-[#ff2e43] hover:bg-[#e52036] text-white text-sm font-medium transition-colors"
+              >
+                Sync YouTube
+              </button>
+            </div>
+          )}
+          {!subsLoading && !subsError && subscriptions.length === 0 && token && (
             <div className="py-12 text-center space-y-2">
               <Users className="w-8 h-8 text-slate-400 mx-auto" />
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">

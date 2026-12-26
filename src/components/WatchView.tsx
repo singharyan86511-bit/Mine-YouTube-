@@ -1,5 +1,13 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, ExternalLink, ThumbsUp, ChevronDown, ChevronUp } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ExternalLink,
+  ThumbsUp,
+  ChevronDown,
+  ChevronUp,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
 import type { FilterMode, YouTubeChannel, YouTubeVideo } from '../types/youtube.ts';
 import { fetchRelatedVideos, fetchVideoDetail, ApiError } from '../lib/api.ts';
 import {
@@ -15,7 +23,8 @@ import { ErrorBanner } from './ErrorBanner.tsx';
 interface WatchViewProps {
   videoId: string;
   initialVideo?: YouTubeVideo | null;
-  token: string;
+  token: string | null;
+  publicApiEnabled: boolean;
   filterMode: FilterMode;
   onBack: () => void;
   onOpenVideo: (video: YouTubeVideo) => void;
@@ -26,10 +35,52 @@ interface WatchViewProps {
 
 const VALID_VIDEO_ID = /^[a-zA-Z0-9_-]{11}$/;
 
+type FullscreenDiv = HTMLDivElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+type FullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+
+type LockableScreenOrientation = ScreenOrientation & {
+  lock?: (orientation: 'landscape' | 'portrait' | 'natural' | 'any') => Promise<void>;
+  unlock?: () => void;
+};
+
+function getFullscreenElement(): Element | null {
+  const doc = document as FullscreenDocument;
+  return doc.fullscreenElement || doc.webkitFullscreenElement || null;
+}
+
+async function lockLandscapeOrientation(): Promise<void> {
+  try {
+    const orientation = window.screen?.orientation as LockableScreenOrientation | undefined;
+    if (orientation?.lock) {
+      await orientation.lock('landscape');
+    }
+  } catch {
+    // Orientation lock is only supported on compatible mobile browsers while fullscreen
+  }
+}
+
+function unlockScreenOrientation(): void {
+  try {
+    const orientation = window.screen?.orientation as LockableScreenOrientation | undefined;
+    if (orientation?.unlock) {
+      orientation.unlock();
+    }
+  } catch {
+    // Ignore unsupported orientation unlock
+  }
+}
+
 export function WatchView({
   videoId,
   initialVideo,
   token,
+  publicApiEnabled,
   filterMode,
   onBack,
   onOpenVideo,
@@ -37,14 +88,151 @@ export function WatchView({
   onVideoLoaded,
   onReauth,
 }: WatchViewProps) {
+  const canFetch = Boolean(token || publicApiEnabled);
   const [video, setVideo] = useState<YouTubeVideo | null>(initialVideo || null);
   const [channel, setChannel] = useState<YouTubeChannel | null>(null);
   const [related, setRelated] = useState<YouTubeVideo[]>([]);
   const [relatedExcluded, setRelatedExcluded] = useState(0);
-  const [loading, setLoading] = useState(!initialVideo);
-  const [relatedLoading, setRelatedLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialVideo && canFetch);
+  const [relatedLoading, setRelatedLoading] = useState(canFetch);
   const [error, setError] = useState<unknown>(null);
   const [descExpanded, setDescExpanded] = useState(false);
+
+  // Fullscreen & mobile orientation state
+  const playerContainerRef = useRef<HTMLDivElement | null>(null);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [isFallbackFullscreen, setIsFallbackFullscreen] = useState(false);
+  const [isMobileLandscape, setIsMobileLandscape] = useState(false);
+  const [dismissedAutoLandscape, setDismissedAutoLandscape] = useState(false);
+
+  const isImmersive =
+    isNativeFullscreen || isFallbackFullscreen || (isMobileLandscape && !dismissedAutoLandscape);
+
+  // Detect mobile landscape rotation automatically without affecting desktop monitors
+  useEffect(() => {
+    const mq = window.matchMedia('(orientation: landscape) and (max-height: 540px)');
+    const syncOrientation = () => {
+      const matches = mq.matches;
+      setIsMobileLandscape(matches);
+      if (!matches) {
+        setDismissedAutoLandscape(false);
+      }
+    };
+
+    syncOrientation();
+    mq.addEventListener('change', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    window.addEventListener('resize', syncOrientation);
+
+    return () => {
+      mq.removeEventListener('change', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+      window.removeEventListener('resize', syncOrientation);
+    };
+  }, []);
+
+  // Keep fullscreen state synced with native browser / hardware back button exits
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      const active = Boolean(getFullscreenElement());
+      setIsNativeFullscreen(active);
+      if (!active) {
+        unlockScreenOrientation();
+      }
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
+  // Prevent background scrolling while player fills the screen
+  useEffect(() => {
+    if (!isImmersive) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isImmersive]);
+
+  // Unlock orientation cleanly if leaving the WatchView while fullscreen
+  useEffect(() => {
+    return () => {
+      unlockScreenOrientation();
+      const doc = document as FullscreenDocument;
+      if (getFullscreenElement()) {
+        if (doc.exitFullscreen) {
+          void doc.exitFullscreen().catch(() => {});
+        } else if (doc.webkitExitFullscreen) {
+          void doc.webkitExitFullscreen();
+        }
+      }
+    };
+  }, []);
+
+  const enterFullscreen = useCallback(async () => {
+    setDismissedAutoLandscape(false);
+    const container = playerContainerRef.current as FullscreenDiv | null;
+    if (!container) return;
+
+    try {
+      if (container.requestFullscreen) {
+        await container.requestFullscreen();
+        setIsNativeFullscreen(true);
+        await lockLandscapeOrientation();
+        return;
+      }
+      if (container.webkitRequestFullscreen) {
+        await container.webkitRequestFullscreen();
+        setIsNativeFullscreen(true);
+        await lockLandscapeOrientation();
+        return;
+      }
+    } catch {
+      // Fall back to full-viewport CSS fullscreen mode when native API is blocked/unsupported
+    }
+
+    setIsFallbackFullscreen(true);
+    await lockLandscapeOrientation();
+  }, []);
+
+  const exitFullscreen = useCallback(async () => {
+    const doc = document as FullscreenDocument;
+    if (getFullscreenElement()) {
+      try {
+        if (doc.exitFullscreen) {
+          await doc.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+      } catch {
+        // Continue resetting UI state even if browser exit rejects
+      }
+    }
+
+    setIsNativeFullscreen(false);
+    setIsFallbackFullscreen(false);
+    if (isMobileLandscape) {
+      setDismissedAutoLandscape(true);
+    }
+    unlockScreenOrientation();
+  }, [isMobileLandscape]);
+
+  // Support Escape key for fallback/auto-landscape fullscreen modes
+  useEffect(() => {
+    if (!isImmersive || isNativeFullscreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        void exitFullscreen();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isImmersive, isNativeFullscreen, exitFullscreen]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -52,11 +240,21 @@ export function WatchView({
     setError(null);
     setVideo(initialVideo || null);
     setChannel(null);
-    setLoading(true);
     setRelated([]);
     setRelatedExcluded(0);
-    setRelatedLoading(true);
 
+    if (initialVideo) {
+      onVideoLoaded(initialVideo);
+    }
+
+    if (!canFetch) {
+      setLoading(false);
+      setRelatedLoading(false);
+      return;
+    }
+
+    setLoading(!initialVideo);
+    setRelatedLoading(true);
     const controller = new AbortController();
 
     async function load() {
@@ -87,6 +285,13 @@ export function WatchView({
         }
       } catch (err) {
         if (controller.signal.aborted) return;
+        // Keep playing initialVideo if already known and error isn't a Shorts block
+        const isShort = err instanceof ApiError && err.reason === 'short_excluded';
+        if (initialVideo && !isShort) {
+          setLoading(false);
+          setRelatedLoading(false);
+          return;
+        }
         setError(err);
         setLoading(false);
         setRelatedLoading(false);
@@ -96,7 +301,7 @@ export function WatchView({
     void load();
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoId, token, filterMode]);
+  }, [videoId, token, canFetch, filterMode]);
 
   const isShortBlocked = error instanceof ApiError && error.reason === 'short_excluded';
   const safeId = VALID_VIDEO_ID.test(videoId) ? videoId : null;
@@ -148,20 +353,60 @@ export function WatchView({
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start">
           {/* Player + Video Metadata */}
           <div className="xl:col-span-8 space-y-4">
-            <div className="aspect-video w-full rounded-2xl overflow-hidden bg-black border border-slate-200/50 dark:border-white/[0.08]">
-              {safeId ? (
-                <iframe
-                  key={safeId}
-                  src={`https://www.youtube-nocookie.com/embed/${safeId}?autoplay=1&rel=0&modestbranding=1`}
-                  title={video?.title || 'YouTube video player'}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                  allowFullScreen
-                  referrerPolicy="strict-origin-when-cross-origin"
-                  className="w-full h-full border-0"
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-sm text-slate-400">
-                  Invalid video identifier.
+            <div className="rounded-2xl overflow-hidden bg-black border border-slate-200/50 dark:border-white/[0.08]">
+              <div
+                ref={playerContainerRef}
+                className={
+                  isImmersive
+                    ? 'fixed inset-0 z-[70] w-full h-[100dvh] bg-black flex items-center justify-center pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]'
+                    : isMobileLandscape
+                      ? 'relative w-full h-[calc(100dvh-5.5rem)] min-h-[200px] bg-black'
+                      : 'relative aspect-video w-full bg-black'
+                }
+              >
+                {safeId ? (
+                  <iframe
+                    key={safeId}
+                    src={`https://www.youtube-nocookie.com/embed/${safeId}?autoplay=1&rel=0&modestbranding=1&fs=1&playsinline=1`}
+                    title={video?.title || 'YouTube video player'}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share"
+                    allowFullScreen
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    className="w-full h-full border-0"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-sm text-slate-400">
+                    Invalid video identifier.
+                  </div>
+                )}
+
+                {isImmersive && (
+                  <button
+                    type="button"
+                    onClick={() => void exitFullscreen()}
+                    aria-label="Exit fullscreen"
+                    className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[80] inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-full bg-black/75 hover:bg-black/90 active:bg-black text-white border border-white/20 backdrop-blur-md text-xs font-medium shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff2e43]"
+                  >
+                    <Minimize2 className="w-4 h-4" />
+                    <span>Exit fullscreen</span>
+                  </button>
+                )}
+              </div>
+
+              {!isImmersive && safeId && (
+                <div className="flex items-center justify-between gap-3 px-3 py-1.5 bg-[#0d0f13] border-t border-white/[0.07]">
+                  <span className="text-[11px] text-slate-400 truncate">
+                    Rotate phone or tap fullscreen for landscape view
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void enterFullscreen()}
+                    aria-label="Enter fullscreen landscape mode"
+                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] active:bg-white/[0.2] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff2e43]"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>Fullscreen</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -330,6 +575,19 @@ export function WatchView({
                     onOpenChannel={onOpenChannel}
                   />
                 ))}
+              </div>
+            ) : !canFetch ? (
+              <div className="rounded-xl border border-dashed border-slate-300 dark:border-white/[0.12] p-5 text-center space-y-2.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Sync YouTube to load live Up Next suggestions and full channel stats.
+                </p>
+                <button
+                  type="button"
+                  onClick={onReauth}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#ff2e43] hover:bg-[#e52036] text-white text-xs font-medium transition-colors"
+                >
+                  Sync YouTube
+                </button>
               </div>
             ) : (
               <p className="text-sm text-slate-500 dark:text-slate-400 py-4">

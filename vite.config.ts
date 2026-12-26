@@ -28,7 +28,7 @@ export default defineConfig(() => {
           theme_color: '#0b0c0e',
           background_color: '#0b0c0e',
           display: 'standalone',
-          orientation: 'portrait-primary',
+          orientation: 'any',
           start_url: '/',
           scope: '/',
           categories: ['entertainment', 'video'],

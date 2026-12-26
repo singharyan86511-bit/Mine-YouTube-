@@ -4,15 +4,19 @@ import {
   HOME_CATEGORIES,
   FILTER_MODE_META,
   type FilterMode,
+  type VideosResponse,
   type YouTubeVideo,
 } from '../types/youtube.ts';
 import { fetchHomeFeed } from '../lib/api.ts';
+import { loadSessionCache, saveSessionCache } from '../lib/format.ts';
 import { VideoCard } from './VideoCard.tsx';
 import { VideoGridSkeleton } from './VideoSkeleton.tsx';
 import { ErrorBanner } from './ErrorBanner.tsx';
 
 interface HomeViewProps {
-  token: string;
+  token: string | null;
+  userId: string;
+  publicApiEnabled: boolean;
   filterMode: FilterMode;
   onOpenVideo: (video: YouTubeVideo) => void;
   onOpenChannel: (channelId: string) => void;
@@ -21,6 +25,8 @@ interface HomeViewProps {
 
 export function HomeView({
   token,
+  userId,
+  publicApiEnabled,
   filterMode,
   onOpenVideo,
   onOpenChannel,
@@ -34,34 +40,67 @@ export function HomeView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [showingCached, setShowingCached] = useState(false);
+
+  const canFetchCategory =
+    category === 'subscriptions' ? Boolean(token) : Boolean(token || publicApiEnabled);
 
   useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
+    const cacheKey = `home_${category}_${filterMode}`;
+    const cached = loadSessionCache<VideosResponse>(userId, cacheKey);
+
+    if (cached && cached.items.length > 0) {
+      setVideos(cached.items);
+      setExcludedCount(cached.excludedCount);
+      setNextPageToken(cached.nextPageToken);
+      setShowingCached(!canFetchCategory);
+    } else {
+      setVideos([]);
+      setExcludedCount(0);
+      setNextPageToken(undefined);
+      setShowingCached(false);
+    }
+
     setError(null);
-    setVideos([]);
-    setNextPageToken(undefined);
-    setExcludedCount(0);
+
+    if (!canFetchCategory) {
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoading(!(cached && cached.items.length > 0) || refreshKey > 0);
 
     fetchHomeFeed(token, { category, filterMode }, controller.signal)
       .then((res) => {
         setVideos(res.items);
         setExcludedCount(res.excludedCount);
         setNextPageToken(res.nextPageToken);
+        setShowingCached(false);
+        saveSessionCache(userId, cacheKey, res);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setError(err);
+        // Keep cached real videos visible if background refresh fails
+        if (cached && cached.items.length > 0) {
+          setShowingCached(true);
+        } else {
+          setError(err);
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
 
     return () => controller.abort();
-  }, [token, category, filterMode, refreshKey]);
+  }, [token, userId, canFetchCategory, category, filterMode, refreshKey]);
 
   const handleLoadMore = async () => {
     if (!nextPageToken || loadingMore) return;
+    if (!canFetchCategory) {
+      onReauth();
+      return;
+    }
     setLoadingMore(true);
     try {
       const res = await fetchHomeFeed(token, {
@@ -108,9 +147,15 @@ export function HomeView({
 
         <button
           type="button"
-          onClick={() => setRefreshKey((k) => k + 1)}
-          title="Refresh feed"
-          aria-label="Refresh feed"
+          onClick={() => {
+            if (!canFetchCategory) {
+              onReauth();
+              return;
+            }
+            setRefreshKey((k) => k + 1);
+          }}
+          title={canFetchCategory ? 'Refresh feed' : 'Sync YouTube'}
+          aria-label={canFetchCategory ? 'Refresh feed' : 'Sync YouTube'}
           className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-white/[0.07] hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -131,6 +176,12 @@ export function HomeView({
               </span>
             </>
           )}
+          {showingCached && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>Saved feed</span>
+            </>
+          )}
         </div>
       )}
 
@@ -144,7 +195,29 @@ export function HomeView({
         />
       )}
 
-      {!loading && !error && videos.length === 0 && (
+      {!loading && !error && videos.length === 0 && !canFetchCategory && (
+        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/[0.12] p-10 text-center space-y-3 max-w-xl mx-auto my-8">
+          <Film className="w-8 h-8 text-slate-400 mx-auto" />
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+            {category === 'subscriptions'
+              ? 'Sync YouTube for your subscriptions feed'
+              : 'Sync YouTube to load fresh videos'}
+          </h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+            Your saved videos and Watch History stay available anytime. Tap below to refresh this
+            category.
+          </p>
+          <button
+            type="button"
+            onClick={onReauth}
+            className="mt-2 px-4 py-2 rounded-lg bg-[#ff2e43] hover:bg-[#e52036] text-white text-sm font-medium transition-colors"
+          >
+            Sync YouTube
+          </button>
+        </div>
+      )}
+
+      {!loading && !error && videos.length === 0 && canFetchCategory && (
         <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/[0.12] p-10 text-center space-y-3 max-w-xl mx-auto my-8">
           <Film className="w-8 h-8 text-slate-400 mx-auto" />
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -180,7 +253,7 @@ export function HomeView({
             ))}
           </div>
 
-          {nextPageToken && (
+          {nextPageToken && canFetchCategory && (
             <div className="pt-6 pb-2 flex justify-center">
               <button
                 type="button"

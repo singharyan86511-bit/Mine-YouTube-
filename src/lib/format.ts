@@ -190,3 +190,48 @@ export function saveTheme(theme: 'dark' | 'light'): void {
     // Ignore
   }
 }
+
+const SESSION_CACHE_PREFIX = 'ytws_cache_v1_';
+
+export function saveSessionCache<T>(uid: string, key: string, data: T): void {
+  if (!uid) return;
+  try {
+    window.localStorage.setItem(
+      `${SESSION_CACHE_PREFIX}${uid}_${key}`,
+      JSON.stringify({ savedAt: Date.now(), data })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadSessionCache<T>(uid: string, key: string): T | null {
+  if (!uid) return null;
+  try {
+    const raw = window.localStorage.getItem(`${SESSION_CACHE_PREFIX}${uid}_${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; data?: T };
+    if (!parsed || typeof parsed !== 'object' || !('data' in parsed)) return null;
+    return parsed.data as T;
+  } catch {
+    return null;
+  }
+}
+
+export function clearUserSessionCaches(uid: string): void {
+  if (!uid) return;
+  try {
+    const prefix = `${SESSION_CACHE_PREFIX}${uid}_`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(prefix)) toRemove.push(k);
+    }
+    for (const k of toRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore
+  }
+}
+

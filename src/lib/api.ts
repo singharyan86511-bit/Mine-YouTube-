@@ -20,9 +20,23 @@ export class ApiError extends Error {
   }
 }
 
+export interface ServerCapabilities {
+  publicApiEnabled: boolean;
+}
+
+export async function fetchServerCapabilities(signal?: AbortSignal): Promise<ServerCapabilities> {
+  try {
+    const res = await fetch('/api/auth/capabilities', { signal });
+    if (!res.ok) return { publicApiEnabled: false };
+    return (await res.json()) as ServerCapabilities;
+  } catch {
+    return { publicApiEnabled: false };
+  }
+}
+
 async function apiGet<T>(
   path: string,
-  accessToken: string,
+  accessToken: string | null,
   params?: Record<string, string | undefined>,
   signal?: AbortSignal
 ): Promise<T> {
@@ -35,12 +49,16 @@ async function apiGet<T>(
     }
   }
 
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
   const res = await fetch(url.toString(), {
     method: 'GET',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
-    },
+    headers,
     signal,
   });
 
@@ -61,7 +79,7 @@ async function apiGet<T>(
 }
 
 export function fetchHomeFeed(
-  token: string,
+  token: string | null,
   options: { category: string; filterMode: FilterMode; pageToken?: string },
   signal?: AbortSignal
 ): Promise<VideosResponse> {
@@ -104,7 +122,7 @@ export function fetchSubscriptionsFeed(
 }
 
 export function fetchChannelVideos(
-  token: string,
+  token: string | null,
   channelId: string,
   filterMode: FilterMode,
   pageToken?: string,
@@ -119,7 +137,7 @@ export function fetchChannelVideos(
 }
 
 export function searchVideos(
-  token: string,
+  token: string | null,
   options: {
     q: string;
     order: SearchOrder;
@@ -144,7 +162,7 @@ export function searchVideos(
 }
 
 export function fetchVideoDetail(
-  token: string,
+  token: string | null,
   videoId: string,
   filterMode: FilterMode,
   signal?: AbortSignal
@@ -158,7 +176,7 @@ export function fetchVideoDetail(
 }
 
 export function fetchRelatedVideos(
-  token: string,
+  token: string | null,
   options: {
     videoId: string;
     channelId?: string;

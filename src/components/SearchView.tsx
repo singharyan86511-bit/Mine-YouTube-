@@ -13,7 +13,8 @@ import { VideoListSkeleton } from './VideoSkeleton.tsx';
 import { ErrorBanner } from './ErrorBanner.tsx';
 
 interface SearchViewProps {
-  token: string;
+  token: string | null;
+  publicApiEnabled: boolean;
   filterMode: FilterMode;
   query: string;
   onQueryChange: (q: string) => void;
@@ -33,6 +34,7 @@ const SUGGESTED_TOPICS = [
 
 export function SearchView({
   token,
+  publicApiEnabled,
   filterMode,
   query,
   onQueryChange,
@@ -40,6 +42,7 @@ export function SearchView({
   onOpenChannel,
   onReauth,
 }: SearchViewProps) {
+  const canSearch = Boolean(token || publicApiEnabled);
   const [inputValue, setInputValue] = useState(query);
   const [order, setOrder] = useState<SearchOrder>('relevance');
   const [duration, setDuration] = useState<SearchDurationParam>('any');
@@ -57,6 +60,15 @@ export function SearchView({
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
+      setVideos([]);
+      setExcludedCount(0);
+      setNextPageToken(undefined);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
+    if (!canSearch) {
       setVideos([]);
       setExcludedCount(0);
       setNextPageToken(undefined);
@@ -89,7 +101,7 @@ export function SearchView({
       });
 
     return () => controller.abort();
-  }, [token, query, order, duration, filterMode]);
+  }, [token, canSearch, query, order, duration, filterMode]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,6 +111,10 @@ export function SearchView({
 
   const handleLoadMore = async () => {
     if (!nextPageToken || !query.trim() || loadingMore) return;
+    if (!canSearch) {
+      onReauth();
+      return;
+    }
     setLoadingMore(true);
     try {
       const res = await searchVideos(token, {
@@ -235,7 +251,25 @@ export function SearchView({
         <ErrorBanner error={error} onReauth={onReauth} />
       )}
 
-      {!loading && !error && query.trim() && videos.length === 0 && (
+      {!loading && !error && query.trim() && !canSearch && (
+        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/[0.12] p-8 text-center space-y-3 max-w-lg my-6">
+          <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+            Sync YouTube to search &ldquo;{query.trim()}&rdquo;
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            One tap connects live YouTube search with server-side Shorts filtering.
+          </p>
+          <button
+            type="button"
+            onClick={onReauth}
+            className="px-4 py-2 rounded-lg bg-[#ff2e43] hover:bg-[#e52036] text-white text-sm font-medium transition-colors"
+          >
+            Sync YouTube
+          </button>
+        </div>
+      )}
+
+      {!loading && !error && query.trim() && canSearch && videos.length === 0 && (
         <div className="py-12 text-center space-y-2">
           <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
             No matching long-form videos

@@ -333,7 +333,8 @@ async function ytFetch<T>(
 
 async function fetchChannelAvatars(
   channelIds: string[],
-  accessToken: string
+  accessToken: string | null,
+  allowApiKeyFallback = false
 ): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   const uniqueIds = Array.from(new Set(channelIds.filter((id) => CHANNEL_ID_REGEX.test(id)))).slice(0, 50);
@@ -349,7 +350,8 @@ async function fetchChannelAvatars(
         id: uniqueIds.join(','),
         maxResults: '50',
       },
-      accessToken
+      accessToken,
+      allowApiKeyFallback
     );
 
     for (const ch of data.items || []) {
@@ -364,8 +366,9 @@ async function fetchChannelAvatars(
 
 async function hydrateAndFilterVideos(
   videoIds: string[],
-  accessToken: string,
-  filterMode: FilterMode
+  accessToken: string | null,
+  filterMode: FilterMode,
+  allowApiKeyFallback = false
 ): Promise<{ items: FormattedVideo[]; excludedCount: number }> {
   const uniqueIds = Array.from(new Set(videoIds.filter((id) => VIDEO_ID_REGEX.test(id)))).slice(0, 50);
   if (uniqueIds.length === 0) {
@@ -380,7 +383,8 @@ async function hydrateAndFilterVideos(
       id: uniqueIds.join(','),
       maxResults: '50',
     },
-    accessToken
+    accessToken,
+    allowApiKeyFallback
   );
 
   const rawItems = data.items || [];
@@ -389,7 +393,8 @@ async function hydrateAndFilterVideos(
 
   const avatarMap = await fetchChannelAvatars(
     passing.map((v) => v.snippet?.channelId || ''),
-    accessToken
+    accessToken,
+    allowApiKeyFallback
   );
 
   const formatted = passing.map((item) => formatVideoItem(item, avatarMap));
@@ -586,6 +591,16 @@ function requireAuth(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
+function optionalAuth(req: Request, res: Response, next: NextFunction): void {
+  const token = extractBearerToken(req);
+  if (!token && !process.env.YOUTUBE_API_KEY) {
+    res.status(401).json({ error: 'Missing Google sign-in token.', reason: 'unauthorized' });
+    return;
+  }
+  res.locals.accessToken = token;
+  next();
+}
+
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '100kb' }));
@@ -599,6 +614,10 @@ app.use((_req, res, next) => {
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
+});
+
+app.get('/api/auth/capabilities', (_req, res) => {
+  res.json({ publicApiEnabled: Boolean(process.env.YOUTUBE_API_KEY) });
 });
 
 app.get('/api/youtube/subscriptions', requireAuth, async (req, res) => {
@@ -645,14 +664,15 @@ app.get('/api/youtube/subscriptions/feed', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/youtube/home', requireAuth, async (req, res) => {
-  const accessToken = String(res.locals.accessToken);
+app.get('/api/youtube/home', optionalAuth, async (req, res) => {
+  const accessToken = (res.locals.accessToken as string | null) || null;
+  const tokenKey = accessToken ? hashToken(accessToken) : 'public';
   const category = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : 'all';
   const filterMode = parseFilterMode(req.query.filterMode);
   const minDurationSeconds = FILTER_MIN_SECONDS[filterMode];
   const pageToken = sanitizePageToken(req.query.pageToken);
 
-  const cacheKey = `${hashToken(accessToken)}:home:${category}:${filterMode}:${pageToken || ''}`;
+  const cacheKey = `${tokenKey}:home:${category}:${filterMode}:${pageToken || ''}`;
   const cached = getCache(cacheKey);
   if (cached) {
     res.json(cached);
@@ -661,6 +681,10 @@ app.get('/api/youtube/home', requireAuth, async (req, res) => {
 
   try {
     if (category === 'subscriptions') {
+      if (!accessToken) {
+        res.status(401).json({ error: 'Connect Google to load your subscriptions feed.', reason: 'unauthorized' });
+        return;
+      }
       const feed = await fetchSubscriptionFeed(accessToken, filterMode, 14);
       const payload = { ...feed, filterMode, minDurationSeconds };
       setCache(cacheKey, payload);
@@ -679,7 +703,8 @@ app.get('/api/youtube/home', requireAuth, async (req, res) => {
           maxResults: '50',
           pageToken,
         },
-        accessToken
+        accessToken,
+        true
       );
 
       const rawItems = popular.items || [];
@@ -687,7 +712,8 @@ app.get('/api/youtube/home', requireAuth, async (req, res) => {
       const excludedCount = rawItems.length - passing.length;
       const avatarMap = await fetchChannelAvatars(
         passing.map((v) => v.snippet?.channelId || ''),
-        accessToken
+        accessToken,
+        true
       );
 
       const payload = {
@@ -703,11 +729,11 @@ app.get('/api/youtube/home', requireAuth, async (req, res) => {
       return;
     }
 
-    // Default 'all' ("For You"): combine subscription uploads with popular long-form videos
+    // Default 'all' ("For You"): combine subscription uploads (when signed in) with popular long-form videos
     let subItems: FormattedVideo[] = [];
     let excludedCount = 0;
 
-    if (!pageToken) {
+    if (!pageToken && accessToken) {
       try {
         const subFeed = await fetchSubscriptionFeed(accessToken, filterMode, 8);
         subItems = subFeed.items.slice(0, 12);
@@ -725,7 +751,8 @@ app.get('/api/youtube/home', requireAuth, async (req, res) => {
         maxResults: '50',
         pageToken,
       },
-      accessToken
+      accessToken,
+      true
     );
 
     const rawPopular = popular.items || [];
@@ -743,7 +770,8 @@ app.get('/api/youtube/home', requireAuth, async (req, res) => {
 
     const avatarMap = await fetchChannelAvatars(
       passingPopular.map((v) => v.snippet?.channelId || ''),
-      accessToken
+      accessToken,
+      true
     );
     const formattedPopular = passingPopular.map((item) => formatVideoItem(item, avatarMap));
 
@@ -762,8 +790,9 @@ app.get('/api/youtube/home', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/youtube/search', requireAuth, async (req, res) => {
-  const accessToken = String(res.locals.accessToken);
+app.get('/api/youtube/search', optionalAuth, async (req, res) => {
+  const accessToken = (res.locals.accessToken as string | null) || null;
+  const tokenKey = accessToken ? hashToken(accessToken) : 'public';
   const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
   if (!query) {
     res.status(400).json({ error: 'Please enter a search term.', reason: 'bad_request' });
@@ -780,7 +809,7 @@ app.get('/api/youtube/search', requireAuth, async (req, res) => {
   const minDurationSeconds = FILTER_MIN_SECONDS[filterMode];
   const pageToken = sanitizePageToken(req.query.pageToken);
 
-  const cacheKey = `${hashToken(accessToken)}:search:${query}:${order}:${videoDuration || 'any'}:${filterMode}:${pageToken || ''}`;
+  const cacheKey = `${tokenKey}:search:${query}:${order}:${videoDuration || 'any'}:${filterMode}:${pageToken || ''}`;
   const cached = getCache(cacheKey);
   if (cached) {
     res.json(cached);
@@ -802,14 +831,15 @@ app.get('/api/youtube/search', requireAuth, async (req, res) => {
         maxResults: '40',
         pageToken,
       },
-      accessToken
+      accessToken,
+      true
     );
 
     const videoIds = (searchData.items || [])
       .map((item) => item.id?.videoId)
       .filter((id): id is string => Boolean(id && VIDEO_ID_REGEX.test(id)));
 
-    const hydrated = await hydrateAndFilterVideos(videoIds, accessToken, filterMode);
+    const hydrated = await hydrateAndFilterVideos(videoIds, accessToken, filterMode, true);
 
     // Preserve search relevance order unless sorted otherwise
     const orderMap = new Map(videoIds.map((id, idx) => [id, idx]));
@@ -830,8 +860,9 @@ app.get('/api/youtube/search', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/youtube/channel/:channelId/videos', requireAuth, async (req, res) => {
-  const accessToken = String(res.locals.accessToken);
+app.get('/api/youtube/channel/:channelId/videos', optionalAuth, async (req, res) => {
+  const accessToken = (res.locals.accessToken as string | null) || null;
+  const tokenKey = accessToken ? hashToken(accessToken) : 'public';
   const channelId = String(req.params.channelId || '').trim();
   if (!CHANNEL_ID_REGEX.test(channelId)) {
     res.status(400).json({ error: 'Invalid YouTube channel ID.', reason: 'bad_request' });
@@ -842,7 +873,7 @@ app.get('/api/youtube/channel/:channelId/videos', requireAuth, async (req, res) 
   const minDurationSeconds = FILTER_MIN_SECONDS[filterMode];
   const pageToken = sanitizePageToken(req.query.pageToken);
 
-  const cacheKey = `${hashToken(accessToken)}:channel:${channelId}:${filterMode}:${pageToken || ''}`;
+  const cacheKey = `${tokenKey}:channel:${channelId}:${filterMode}:${pageToken || ''}`;
   const cached = getCache(cacheKey);
   if (cached) {
     res.json(cached);
@@ -874,7 +905,8 @@ app.get('/api/youtube/channel/:channelId/videos', requireAuth, async (req, res) 
         part: 'snippet,statistics,contentDetails',
         id: channelId,
       },
-      accessToken
+      accessToken,
+      true
     );
 
     const rawChannel = channelResp.items?.[0];
@@ -922,14 +954,15 @@ app.get('/api/youtube/channel/:channelId/videos', requireAuth, async (req, res) 
         maxResults: '40',
         pageToken,
       },
-      accessToken
+      accessToken,
+      true
     );
 
     const videoIds = (playlistResp.items || [])
       .map((item) => item.contentDetails?.videoId)
       .filter((id): id is string => Boolean(id && VIDEO_ID_REGEX.test(id)));
 
-    const hydrated = await hydrateAndFilterVideos(videoIds, accessToken, filterMode);
+    const hydrated = await hydrateAndFilterVideos(videoIds, accessToken, filterMode, true);
     const itemsWithAvatar = hydrated.items.map((v) => ({
       ...v,
       channelAvatar: v.channelAvatar || channel.thumbnail,
@@ -951,8 +984,8 @@ app.get('/api/youtube/channel/:channelId/videos', requireAuth, async (req, res) 
   }
 });
 
-app.get('/api/youtube/video/:videoId', requireAuth, async (req, res) => {
-  const accessToken = String(res.locals.accessToken);
+app.get('/api/youtube/video/:videoId', optionalAuth, async (req, res) => {
+  const accessToken = (res.locals.accessToken as string | null) || null;
   const videoId = String(req.params.videoId || '').trim();
   if (!VIDEO_ID_REGEX.test(videoId)) {
     res.status(400).json({ error: 'Invalid YouTube video ID.', reason: 'bad_request' });
@@ -969,7 +1002,8 @@ app.get('/api/youtube/video/:videoId', requireAuth, async (req, res) => {
         part: 'snippet,contentDetails,statistics',
         id: videoId,
       },
-      accessToken
+      accessToken,
+      true
     );
 
     const raw = data.items?.[0];
@@ -1006,7 +1040,8 @@ app.get('/api/youtube/video/:videoId', requireAuth, async (req, res) => {
             part: 'snippet,statistics,contentDetails',
             id: channelId,
           },
-          accessToken
+          accessToken,
+          true
         );
         const ch = chData.items?.[0];
         if (ch) {
@@ -1037,8 +1072,8 @@ app.get('/api/youtube/video/:videoId', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/youtube/video/:videoId/related', requireAuth, async (req, res) => {
-  const accessToken = String(res.locals.accessToken);
+app.get('/api/youtube/video/:videoId/related', optionalAuth, async (req, res) => {
+  const accessToken = (res.locals.accessToken as string | null) || null;
   const videoId = String(req.params.videoId || '').trim();
   const channelId = typeof req.query.channelId === 'string' ? req.query.channelId.trim() : '';
   const uploadsPlaylistId = typeof req.query.uploadsPlaylistId === 'string' ? req.query.uploadsPlaylistId.trim() : '';
@@ -1059,7 +1094,8 @@ app.get('/api/youtube/video/:videoId/related', requireAuth, async (req, res) => 
       }>(
         'channels',
         { part: 'contentDetails', id: channelId },
-        accessToken
+        accessToken,
+        true
       );
       targetPlaylistId = chResp.items?.[0]?.contentDetails?.relatedPlaylists?.uploads || '';
     }
@@ -1070,14 +1106,15 @@ app.get('/api/youtube/video/:videoId/related', requireAuth, async (req, res) => 
       }>(
         'playlistItems',
         { part: 'contentDetails', playlistId: targetPlaylistId, maxResults: '25' },
-        accessToken
+        accessToken,
+        true
       );
 
       const candidateIds = (playlistResp.items || [])
         .map((i) => i.contentDetails?.videoId)
         .filter((id): id is string => Boolean(id && id !== videoId && VIDEO_ID_REGEX.test(id)));
 
-      const hydrated = await hydrateAndFilterVideos(candidateIds, accessToken, filterMode);
+      const hydrated = await hydrateAndFilterVideos(candidateIds, accessToken, filterMode, true);
       res.json({
         items: hydrated.items.slice(0, 12),
         excludedCount: hydrated.excludedCount,
@@ -1092,14 +1129,16 @@ app.get('/api/youtube/video/:videoId/related', requireAuth, async (req, res) => 
     const popular = await ytFetch<{ items?: RawYouTubeVideoItem[] }>(
       'videos',
       { part: 'snippet,contentDetails,statistics', chart: 'mostPopular', maxResults: '30' },
-      accessToken
+      accessToken,
+      true
     );
 
     const rawItems = (popular.items || []).filter((i) => i.id !== videoId);
     const passing = rawItems.filter((i) => !isShortVideo(i, minDurationSeconds));
     const avatarMap = await fetchChannelAvatars(
       passing.map((v) => v.snippet?.channelId || ''),
-      accessToken
+      accessToken,
+      true
     );
 
     res.json({
