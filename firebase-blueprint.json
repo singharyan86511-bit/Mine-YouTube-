@@ -50,7 +50,7 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 600
         },
         "channelId": {
           "type": "string",
@@ -60,7 +60,7 @@
         "channelTitle": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 120
+          "maxLength": 360
         },
         "channelAvatar": {
           "type": "string",
@@ -149,12 +149,12 @@
         "value": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 120
+          "maxLength": 360
         },
         "label": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 120
+          "maxLength": 360
         },
         "count": {
           "type": "number"
@@ -202,7 +202,7 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 600
         },
         "channelId": {
           "type": "string",
@@ -212,7 +212,7 @@
         "channelTitle": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 120
+          "maxLength": 360
         },
         "thumbnail": {
           "type": "string",
@@ -271,12 +271,12 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 120
+          "maxLength": 360
         },
         "description": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 500
+          "maxLength": 1500
         },
         "thumbnail": {
           "type": "string",
@@ -286,7 +286,7 @@
         "customUrl": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 120
+          "maxLength": 200
         },
         "syncedAtMs": {
           "type": "number"

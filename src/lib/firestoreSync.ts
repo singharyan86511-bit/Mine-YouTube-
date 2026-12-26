@@ -81,15 +81,21 @@ const VALID_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const VALID_CHANNEL_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const VALID_FILTER_MODES = new Set<FilterMode>(['strict', 'standard', 'medium', 'long']);
 
-// Limits match firebase-blueprint.json & firestore.rules verbatim
+// Limits match firebase-blueprint.json & firestore.rules verbatim (UTF-8 byte safe for Hindi/multilingual text)
+const utf8Encoder = new TextEncoder();
+
 function clampStr(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
-  return value.trim().slice(0, maxLen);
+  let trimmed = value.trim().slice(0, maxLen);
+  while (trimmed.length > 0 && utf8Encoder.encode(trimmed).length > maxLen) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed;
 }
 
 function clampNonEmpty(value: unknown, fallback: string, maxLen: number): string {
   const cleaned = clampStr(value, maxLen);
-  return cleaned.length > 0 ? cleaned : fallback.slice(0, maxLen);
+  return cleaned.length > 0 ? cleaned : clampStr(fallback, maxLen);
 }
 
 function clampNum(value: unknown, min: number, max: number): number {
@@ -104,7 +110,7 @@ function sanitizeTags(tags: unknown): string[] {
   const seen = new Set<string>();
   for (const t of tags) {
     if (typeof t !== 'string') continue;
-    const item = t.trim().slice(0, 64);
+    const item = clampStr(t, 64);
     if (!item || seen.has(item.toLowerCase()) || /shorts?/i.test(item)) continue;
     seen.add(item.toLowerCase());
     cleaned.push(item);

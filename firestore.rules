@@ -72,9 +72,9 @@ service cloud.firestore {
         ]) &&
         data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid &&
         data.videoId is string && data.videoId == videoId && isValidVideoId(data.videoId) &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 600 &&
         data.channelId is string && data.channelId.size() <= 64 &&
-        data.channelTitle is string && data.channelTitle.size() <= 120 &&
+        data.channelTitle is string && data.channelTitle.size() <= 360 &&
         data.channelAvatar is string && data.channelAvatar.size() <= 500 &&
         data.thumbnail is string && data.thumbnail.size() <= 500 &&
         data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 864000 &&
@@ -98,8 +98,8 @@ service cloud.firestore {
         ]) &&
         data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid &&
         data.kind is string && data.kind in ['search', 'topic', 'channel'] &&
-        data.value is string && data.value.size() >= 1 && data.value.size() <= 120 &&
-        data.label is string && data.label.size() <= 120 &&
+        data.value is string && data.value.size() >= 1 && data.value.size() <= 360 &&
+        data.label is string && data.label.size() <= 360 &&
         data.count is number && data.count >= 1 && data.count <= 100000 &&
         data.updatedAtMs is number && data.updatedAtMs >= 0 &&
         data.createdAt is timestamp &&
@@ -117,9 +117,9 @@ service cloud.firestore {
         ]) &&
         data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid &&
         data.videoId is string && data.videoId == videoId && isValidVideoId(data.videoId) &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 600 &&
         data.channelId is string && data.channelId.size() <= 64 &&
-        data.channelTitle is string && data.channelTitle.size() <= 120 &&
+        data.channelTitle is string && data.channelTitle.size() <= 360 &&
         data.thumbnail is string && data.thumbnail.size() <= 500 &&
         data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 864000 &&
         isValidBoundedStringList(data.tags, 10) &&
@@ -139,10 +139,10 @@ service cloud.firestore {
         ]) &&
         data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid &&
         data.channelId is string && data.channelId == channelId && isValidChannelId(data.channelId) &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
-        data.description is string && data.description.size() <= 500 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 360 &&
+        data.description is string && data.description.size() <= 1500 &&
         data.thumbnail is string && data.thumbnail.size() <= 500 &&
-        data.customUrl is string && data.customUrl.size() <= 120 &&
+        data.customUrl is string && data.customUrl.size() <= 200 &&
         data.syncedAtMs is number && data.syncedAtMs >= 0 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -156,15 +156,12 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
-        isValidUserProfile(incoming(), userId) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        isValidUserProfile(incoming(), userId);
       allow update: if isOwner(userId) &&
         isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['filterMode', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
 
@@ -174,9 +171,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidVideoId(videoId) &&
-          isValidHistoryItem(incoming(), userId, videoId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          isValidHistoryItem(incoming(), userId, videoId);
         allow update: if isOwner(userId) &&
           isValidId(userId) &&
           isValidVideoId(videoId) &&
@@ -184,7 +179,6 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().videoId == existing().videoId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'channelId', 'channelTitle', 'channelAvatar', 'thumbnail',
             'durationSeconds', 'durationFormatted', 'viewCount', 'publishedAt',
@@ -199,9 +193,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(interestId) &&
-          isValidInterestItem(incoming(), userId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          isValidInterestItem(incoming(), userId);
         allow update: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(interestId) &&
@@ -210,7 +202,6 @@ service cloud.firestore {
           incoming().kind == existing().kind &&
           incoming().value == existing().value &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['label', 'count', 'updatedAtMs', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(interestId) && existing().ownerId == request.auth.uid;
       }
@@ -221,9 +212,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidVideoId(videoId) &&
-          isValidLikedVideoItem(incoming(), userId, videoId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          isValidLikedVideoItem(incoming(), userId, videoId);
         allow update: if isOwner(userId) &&
           isValidId(userId) &&
           isValidVideoId(videoId) &&
@@ -231,7 +220,6 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().videoId == existing().videoId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'channelId', 'channelTitle', 'thumbnail', 'durationSeconds',
             'tags', 'likedAtMs', 'updatedAt'
@@ -245,9 +233,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidChannelId(channelId) &&
-          isValidSubscriptionItem(incoming(), userId, channelId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          isValidSubscriptionItem(incoming(), userId, channelId);
         allow update: if isOwner(userId) &&
           isValidId(userId) &&
           isValidChannelId(channelId) &&
@@ -255,7 +241,6 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().channelId == existing().channelId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'thumbnail', 'customUrl', 'syncedAtMs', 'updatedAt'
           ]);
