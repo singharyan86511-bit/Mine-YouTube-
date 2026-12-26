@@ -161,6 +161,34 @@ export function searchVideos(
   );
 }
 
+function getBrowserLocaleParams(): { hl: string; gl?: string } {
+  try {
+    const lang = (navigator.language || 'en').trim();
+    const [hlPart, glPart] = lang.split(/[-_]/);
+    const hl = hlPart && /^[a-z]{2}$/i.test(hlPart) ? hlPart.toLowerCase() : 'en';
+    const gl = glPart && /^[a-z]{2}$/i.test(glPart) ? glPart.toUpperCase() : undefined;
+    return { hl, gl };
+  } catch {
+    return { hl: 'en' };
+  }
+}
+
+export async function fetchSearchSuggestions(
+  query: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const { hl, gl } = getBrowserLocaleParams();
+  const data = await apiGet<{ query: string; suggestions: string[] }>(
+    '/api/youtube/suggestions',
+    null,
+    { q: trimmed, hl, gl },
+    signal
+  );
+  return Array.isArray(data?.suggestions) ? data.suggestions : [];
+}
+
 export function fetchVideoDetail(
   token: string | null,
   videoId: string,

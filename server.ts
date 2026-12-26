@@ -817,6 +817,86 @@ app.get('/api/youtube/home', optionalAuth, async (req, res) => {
   }
 });
 
+app.get('/api/youtube/suggestions', async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+  if (!query) {
+    res.json({ query: '', suggestions: [] });
+    return;
+  }
+
+  const hlRaw = typeof req.query.hl === 'string' ? req.query.hl.trim().toLowerCase() : 'en';
+  const hl = /^[a-z]{2}$/.test(hlRaw) ? hlRaw : 'en';
+
+  const glRaw = typeof req.query.gl === 'string' ? req.query.gl.trim().toUpperCase() : '';
+  const gl = /^[A-Z]{2}$/.test(glRaw) ? glRaw : '';
+
+  const cacheKey = `suggestions:${hl}:${gl}:${query.toLowerCase()}`;
+  const cached = getCache(cacheKey);
+  if (cached) {
+    res.json(cached);
+    return;
+  }
+
+  const url = new URL('https://suggestqueries.google.com/complete/search');
+  url.searchParams.set('client', 'firefox');
+  url.searchParams.set('ds', 'yt');
+  url.searchParams.set('hl', hl);
+  if (gl) {
+    url.searchParams.set('gl', gl);
+  }
+  url.searchParams.set('q', query);
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+
+  try {
+    const upstream = await fetch(url.toString(), {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+
+    if (!upstream.ok) {
+      res.status(502).json({
+        query,
+        suggestions: [],
+        error: 'Suggestions are temporarily unavailable.',
+      });
+      return;
+    }
+
+    const parsed = (await upstream.json()) as unknown;
+    const rawList = Array.isArray(parsed) && Array.isArray(parsed[1]) ? parsed[1] : [];
+
+    const seen = new Set<string>();
+    const suggestions: string[] = [];
+    for (const item of rawList) {
+      if (typeof item !== 'string') continue;
+      const cleaned = item.trim().slice(0, 120);
+      if (!cleaned) continue;
+      const lower = cleaned.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      suggestions.push(cleaned);
+      if (suggestions.length >= 10) break;
+    }
+
+    const payload = { query, suggestions };
+    setCache(cacheKey, payload, 5 * 60 * 1000);
+    res.json(payload);
+  } catch {
+    res.status(502).json({
+      query,
+      suggestions: [],
+      error: 'Suggestions are temporarily unavailable.',
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
 app.get('/api/youtube/search', optionalAuth, async (req, res) => {
   const accessToken = (res.locals.accessToken as string | null) || null;
   const tokenKey = accessToken ? hashToken(accessToken) : 'public';

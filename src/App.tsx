@@ -46,6 +46,7 @@ import { WatchView } from './components/WatchView.tsx';
 import { Avatar } from './components/Avatar.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineBanner } from './components/OfflineBanner.tsx';
+import { SearchAutocomplete } from './components/SearchAutocomplete.tsx';
 
 const FILTER_ORDER: FilterMode[] = ['strict', 'standard', 'medium', 'long'];
 
@@ -308,13 +309,13 @@ export default function App() {
     setHistory([]);
   };
 
-  const handleHeaderSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = headerSearchInput.trim();
+  const handleHeaderSearchSubmit = (rawQuery: string) => {
+    const trimmed = rawQuery.trim();
     if (!trimmed) {
       handleSelectSection('search');
       return;
     }
+    setHeaderSearchInput(trimmed);
     setSearchQuery(trimmed);
     setActiveVideo(null);
     setActiveSection('search');
@@ -375,23 +376,19 @@ export default function App() {
             </button>
           </div>
 
-          {/* Zone 2: Centered Search Bar (tablet/desktop) */}
-          <form
-            onSubmit={handleHeaderSearchSubmit}
-            className="hidden sm:flex flex-1 max-w-xl mx-auto"
-          >
-            <div className="relative w-full flex items-center">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
-              <input
-                type="search"
-                value={headerSearchInput}
-                onChange={(e) => setHeaderSearchInput(e.target.value)}
-                placeholder="Search regular videos…"
-                aria-label="Search YouTube videos without Shorts"
-                className="w-full h-10 pl-10 pr-4 rounded-full bg-white dark:bg-[#14161b] border border-slate-300/90 dark:border-white/[0.1] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#ff2e43] focus:border-transparent"
-              />
-            </div>
-          </form>
+          {/* Zone 2: Centered Search Bar with live autocomplete (tablet/desktop) */}
+          <div className="hidden sm:flex flex-1 max-w-xl mx-auto">
+            <SearchAutocomplete
+              variant="header"
+              value={headerSearchInput}
+              onChange={setHeaderSearchInput}
+              onSubmit={handleHeaderSearchSubmit}
+              onClear={() => setHeaderSearchInput('')}
+              showClearButton
+              placeholder="Search regular videos…"
+              ariaLabel="Search YouTube videos without Shorts"
+            />
+          </div>
 
           {/* Zone 3: Sync + Install + Filter Selector + Account Menu */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">

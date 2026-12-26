@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Search, X } from 'lucide-react';
 import {
   FILTER_MODE_META,
   type FilterMode,
@@ -11,6 +10,7 @@ import { searchVideos } from '../lib/api.ts';
 import { VideoCard } from './VideoCard.tsx';
 import { VideoListSkeleton } from './VideoSkeleton.tsx';
 import { ErrorBanner } from './ErrorBanner.tsx';
+import { SearchAutocomplete } from './SearchAutocomplete.tsx';
 
 interface SearchViewProps {
   token: string | null;
@@ -103,10 +103,12 @@ export function SearchView({
     return () => controller.abort();
   }, [token, canSearch, query, order, duration, filterMode]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = inputValue.trim();
-    if (trimmed) onQueryChange(trimmed);
+  const handleSubmit = (rawQuery: string) => {
+    const trimmed = rawQuery.trim();
+    if (trimmed) {
+      setInputValue(trimmed);
+      onQueryChange(trimmed);
+    }
   };
 
   const handleLoadMore = async () => {
@@ -139,38 +141,20 @@ export function SearchView({
 
   return (
     <div className="space-y-6 max-w-5xl">
-      {/* Inline search form */}
-      <form onSubmit={handleSubmit} className="flex gap-2.5">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            placeholder="Search long-form YouTube videos…"
-            className="w-full h-11 pl-10 pr-9 rounded-xl bg-white dark:bg-[#14161b] border border-slate-300 dark:border-white/[0.1] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#ff2e43] focus:border-transparent"
-          />
-          {inputValue && (
-            <button
-              type="button"
-              onClick={() => {
-                setInputValue('');
-                onQueryChange('');
-              }}
-              aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-        <button
-          type="submit"
-          className="px-5 h-11 rounded-xl bg-[#ff2e43] hover:bg-[#e52036] text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0"
-        >
-          Search
-        </button>
-      </form>
+      {/* Inline search bar with live autocomplete */}
+      <SearchAutocomplete
+        variant="page"
+        value={inputValue}
+        onChange={setInputValue}
+        onSubmit={handleSubmit}
+        onClear={() => {
+          setInputValue('');
+          onQueryChange('');
+        }}
+        showClearButton
+        placeholder="Search long-form YouTube videos…"
+        ariaLabel="Search long-form YouTube videos"
+      />
 
       {/* Search filter controls */}
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-white/[0.07]">
