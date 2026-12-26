@@ -48,6 +48,13 @@ export function ErrorBanner({ error, onRetry, onReauth }: ErrorBannerProps) {
     title = 'No YouTube channel found';
     description =
       'This Google account does not have a YouTube channel yet, so subscriptions are unavailable.';
+  } else if (
+    reason === 'apiKeyRestricted' ||
+    /requests from referer.*blocked|http referrer/i.test(rawMessage)
+  ) {
+    title = 'Server API key is restricted';
+    description =
+      'In Google Cloud Console → Credentials, open your YOUTUBE_API_KEY and set Application restrictions to None (because Mine YouTube calls YouTube from the server).';
   } else if (reason === 'insufficientPermissions') {
     title = 'YouTube permission needed';
     description = 'Please reconnect your Google account and grant read-only YouTube access.';

@@ -268,12 +268,18 @@ class YouTubeApiError extends Error {
   }
 }
 
+function getPublicApiKey(): string {
+  const raw = process.env.YOUTUBE_API_KEY || '';
+  return raw.trim().replace(/^["']|["']$/g, '').trim();
+}
+
 async function ytFetch<T>(
   endpointPath: string,
   params: Record<string, string | undefined>,
   accessToken: string | null,
   allowApiKeyFallback = false
 ): Promise<T> {
+  const apiKey = allowApiKeyFallback ? getPublicApiKey() : '';
   const url = new URL(`${YOUTUBE_API_BASE}/${endpointPath}`);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== '') {
@@ -287,8 +293,8 @@ async function ytFetch<T>(
 
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
-  } else if (allowApiKeyFallback && process.env.YOUTUBE_API_KEY) {
-    url.searchParams.set('key', process.env.YOUTUBE_API_KEY);
+  } else if (apiKey) {
+    url.searchParams.set('key', apiKey);
   } else {
     throw new YouTubeApiError('Authentication required.', 401, 'unauthorized');
   }
@@ -314,6 +320,10 @@ async function ytFetch<T>(
       const hasDisabledDetail = body?.error?.details?.some(
         (d) => d.reason === 'SERVICE_DISABLED'
       );
+      const hasReferrerBlock =
+        body?.error?.details?.some((d) => d.reason === 'API_KEY_HTTP_REFERRER_BLOCKED') ||
+        /requests from referer.*blocked|http referrer/i.test(message);
+
       if (
         hasDisabledDetail ||
         /has not been used in project|youtube\.googleapis\.com.*disabled|api has not been used/i.test(
@@ -321,10 +331,27 @@ async function ytFetch<T>(
         )
       ) {
         reason = 'accessNotConfigured';
+      } else if (hasReferrerBlock) {
+        reason = 'apiKeyRestricted';
       }
     } catch {
       // Ignore JSON parse failure
     }
+
+    // If a user's OAuth token is expired or missing YouTube scope on a public endpoint,
+    // transparently retry with the server-side YOUTUBE_API_KEY when configured.
+    if (
+      accessToken &&
+      apiKey &&
+      (res.status === 401 ||
+        reason === 'insufficientPermissions' ||
+        reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' ||
+        reason === 'authError' ||
+        (res.status === 403 && reason === 'forbidden'))
+    ) {
+      return ytFetch<T>(endpointPath, params, null, true);
+    }
+
     throw new YouTubeApiError(message, res.status, reason);
   }
 
@@ -593,7 +620,7 @@ function requireAuth(req: Request, res: Response, next: NextFunction): void {
 
 function optionalAuth(req: Request, res: Response, next: NextFunction): void {
   const token = extractBearerToken(req);
-  if (!token && !process.env.YOUTUBE_API_KEY) {
+  if (!token && !getPublicApiKey()) {
     res.status(401).json({ error: 'Missing Google sign-in token.', reason: 'unauthorized' });
     return;
   }
@@ -617,7 +644,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/auth/capabilities', (_req, res) => {
-  res.json({ publicApiEnabled: Boolean(process.env.YOUTUBE_API_KEY) });
+  res.json({ publicApiEnabled: Boolean(getPublicApiKey()) });
 });
 
 app.get('/api/youtube/subscriptions', requireAuth, async (req, res) => {
