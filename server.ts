@@ -1268,6 +1268,46 @@ app.all('/api/*', (_req, res) => {
 async function startServer(): Promise<void> {
   const isProd = process.env.NODE_ENV === 'production';
   const distPath = path.resolve(__dirname, 'dist');
+  const publicPath = path.resolve(__dirname, 'public');
+
+  const serveRootAsset = (
+    routePath: string,
+    fileName: string,
+    contentType: string,
+    extraHeaders?: Record<string, string>
+  ) => {
+    app.get(routePath, (_req, res) => {
+      const candidates = isProd
+        ? [path.join(distPath, fileName), path.join(publicPath, fileName)]
+        : [path.join(publicPath, fileName), path.join(distPath, fileName)];
+
+      const resolved = candidates.find((candidate) => fs.existsSync(candidate));
+      if (!resolved) {
+        res.status(404).type('text/plain').send(`${fileName} not found.`);
+        return;
+      }
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      if (extraHeaders) {
+        for (const [header, value] of Object.entries(extraHeaders)) {
+          res.setHeader(header, value);
+        }
+      }
+      res.sendFile(resolved);
+    });
+  };
+
+  // Serve PWA files explicitly BEFORE Vite middleware or SPA index.html fallback
+  serveRootAsset('/pwabuilder-sw.js', 'pwabuilder-sw.js', 'application/javascript; charset=utf-8', {
+    'Service-Worker-Allowed': '/',
+  });
+  serveRootAsset(
+    '/manifest.webmanifest',
+    'manifest.webmanifest',
+    'application/manifest+json; charset=utf-8'
+  );
+  serveRootAsset('/offline.html', 'offline.html', 'text/html; charset=utf-8');
 
   if (!isProd) {
     const vite = await createViteServer({
@@ -1313,7 +1353,12 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else if (fs.existsSync(distPath)) {
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      // Never serve index.html for missing JS/CSS/manifest/map files
+      if (/\.(?:js|mjs|css|json|webmanifest|map)$/i.test(req.path)) {
+        res.status(404).type('text/plain').send('Asset not found.');
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
