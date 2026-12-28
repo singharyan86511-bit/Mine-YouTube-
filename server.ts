@@ -1986,6 +1986,10 @@ async function startServer(): Promise<void> {
     'application/manifest+json; charset=utf-8'
   );
   serveRootAsset('/offline.html', 'offline.html', 'text/html; charset=utf-8');
+  serveRootAsset('/privacy', 'privacy.html', 'text/html; charset=utf-8');
+  serveRootAsset('/privacy.html', 'privacy.html', 'text/html; charset=utf-8');
+  serveRootAsset('/terms', 'terms.html', 'text/html; charset=utf-8');
+  serveRootAsset('/terms.html', 'terms.html', 'text/html; charset=utf-8');
 
   if (!isProd) {
     const vite = await createViteServer({
